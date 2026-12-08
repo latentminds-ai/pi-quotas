@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- GitHub Copilot quota checks use the configured GitHub Enterprise Cloud tenant (#35).
 - Z.ai credit-based plans now display their quota windows and remaining credits (#38, #39).
 - OpenCode Go token status stops using replaced Pi sessions during background refreshes (#54).
 - **Grok quota visibility**: zero-usage billing periods now remain visible when xAI omits the zero-valued percentage, and billing requests include the required xAI token-auth marker.

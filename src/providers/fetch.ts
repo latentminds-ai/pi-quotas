@@ -218,10 +218,10 @@ function copilotHeaders(authHeader: string): Record<string, string> {
  * Try to get a token from `gh auth token` CLI as fallback when the Pi-stored
  * OAuth token is stale or the token exchange returns 401.
  */
-function ghCliToken(): string | undefined {
+function ghCliToken(domain: string): string | undefined {
   try {
     return (
-      execFileSync("gh", ["auth", "token"], {
+      execFileSync("gh", ["auth", "token", "--hostname", domain], {
         timeout: 5000,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -233,28 +233,28 @@ function ghCliToken(): string | undefined {
 }
 
 async function tryGitHubUserEndpoint(
+  domain: string,
   authHeader: string,
   signal?: AbortSignal,
 ): Promise<FetchJsonResult> {
   return fetchJson(
-    "https://api.github.com/copilot_internal/user",
+    `https://api.${domain}/copilot_internal/user`,
     { headers: copilotHeaders(authHeader) },
     signal,
   );
 }
 
-function githubOAuthToken(authStorage: AuthStorage): string | undefined {
-  // Pi's GitHub Copilot OAuth credential stores the GitHub OAuth token in
-  // `refresh`; `access` is a Copilot proxy token (tid=...;proxy-ep=...) that
-  // is valid for model calls but rejected by api.github.com quota endpoints.
-  const credential = authStorage.get("github-copilot") as any;
-  if (credential?.type !== "oauth") return undefined;
-  return typeof credential.refresh === "string" && credential.refresh.length > 0
-    ? credential.refresh
-    : undefined;
+// Pi stores the tenant hostname; older or manually configured credentials
+// can include the scheme and trailing slash.
+function copilotDomain(enterpriseUrl: unknown): string | undefined {
+  if (enterpriseUrl === undefined) return "github.com";
+  if (typeof enterpriseUrl !== "string") return undefined;
+  return /^(?:https:\/\/)?(github\.com|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com)\/?$/i
+    .exec(enterpriseUrl.trim())?.[1].toLowerCase();
 }
 
 async function fetchGitHubCopilotQuotasWithGitHubToken(
+  domain: string,
   githubToken: string | undefined,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
@@ -262,6 +262,7 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
     return failure("No GitHub Copilot OAuth token found", "config");
 
   const bearerUsage = await tryGitHubUserEndpoint(
+    domain,
     `Bearer ${githubToken}`,
     signal,
   );
@@ -269,6 +270,7 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
     return success("github-copilot", parseGitHubCopilotUsage(bearerUsage.data));
 
   const tokenUsage = await tryGitHubUserEndpoint(
+    domain,
     `token ${githubToken}`,
     signal,
   );
@@ -281,19 +283,21 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
 export async function fetchGitHubCopilotQuotasWithToken(
   accessToken: string | undefined,
   signal?: AbortSignal,
+  domain = "github.com",
 ): Promise<QuotasResult> {
   if (!accessToken)
     return failure("No GitHub Copilot OAuth token found", "config");
 
   // 1) Try Copilot token exchange with stored Pi token
   const exchange = await fetchJson(
-    "https://api.github.com/copilot_internal/v2/token",
+    `https://api.${domain}/copilot_internal/v2/token`,
     { headers: copilotHeaders(`Bearer ${accessToken}`) },
     signal,
   );
 
   if (exchange.ok && exchange.data?.token) {
     const usage = await tryGitHubUserEndpoint(
+      domain,
       `Bearer ${exchange.data.token}`,
       signal,
     );
@@ -303,6 +307,7 @@ export async function fetchGitHubCopilotQuotasWithToken(
 
   // 2) Try stored token directly
   const directUsage = await tryGitHubUserEndpoint(
+    domain,
     `token ${accessToken}`,
     signal,
   );
@@ -310,9 +315,9 @@ export async function fetchGitHubCopilotQuotasWithToken(
     return success("github-copilot", parseGitHubCopilotUsage(directUsage.data));
 
   // 3) Fallback: gh CLI token
-  const cliToken = ghCliToken();
+  const cliToken = ghCliToken(domain);
   if (cliToken && cliToken !== accessToken) {
-    const cliUsage = await tryGitHubUserEndpoint(`token ${cliToken}`, signal);
+    const cliUsage = await tryGitHubUserEndpoint(domain, `token ${cliToken}`, signal);
     if (cliUsage.ok)
       return success("github-copilot", parseGitHubCopilotUsage(cliUsage.data));
     return failure(cliUsage.message, cliUsage.kind);
@@ -346,8 +351,15 @@ export async function fetchGitHubCopilotQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
+  const credential = authStorage.get("github-copilot");
+  const oauth = credential?.type === "oauth" ? credential : undefined;
+  const domain = copilotDomain(oauth?.enterpriseUrl);
+  if (!domain) return failure("Invalid GitHub Copilot enterpriseUrl (expected a GHE.com tenant)", "config");
+
+  // Pi stores the GitHub OAuth token in refresh and the Copilot proxy token in access.
   const oauthResult = await fetchGitHubCopilotQuotasWithGitHubToken(
-    githubOAuthToken(authStorage),
+    domain,
+    oauth?.refresh,
     signal,
   );
   if (
@@ -361,6 +373,7 @@ export async function fetchGitHubCopilotQuotas(
   return fetchGitHubCopilotQuotasWithToken(
     await providerAccessToken(authStorage, "github-copilot"),
     signal,
+    domain,
   );
 }
 

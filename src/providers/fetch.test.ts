@@ -161,6 +161,31 @@ describe("fetchGitHubCopilotQuotasWithToken", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["acme.ghe.com", "https://acme.ghe.com/"])(
+    "keeps Copilot quota requests and token exchange on %s",
+    async (enterpriseUrl) => {
+      const auth = AuthStorage.inMemory({
+        "github-copilot": {
+          type: "oauth", enterpriseUrl, refresh: "oauth-token", access: "proxy-token",
+          expires: Date.now() + 60_000,
+        },
+      });
+      vi.spyOn(auth, "getApiKey").mockResolvedValue("proxy-token");
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({}, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({}, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ token: "exchanged" }))
+        .mockResolvedValueOnce(Response.json({ quota_snapshots: {} }));
+      globalThis.fetch = fetch;
+
+      expect((await fetchGitHubCopilotQuotas(auth)).success).toBe(true);
+      const api = "https://api.acme.ghe.com/copilot_internal";
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        `${api}/user`, `${api}/user`, `${api}/v2/token`, `${api}/user`,
+      ]);
+    },
+  );
+
   it("uses the stored GitHub OAuth refresh token for Pi 0.74 Copilot quota checks", async () => {
     const auth = AuthStorage.inMemory({
       "github-copilot": {

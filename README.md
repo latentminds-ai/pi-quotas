@@ -102,7 +102,7 @@ pi-quotas reads existing Pi auth entries from `~/.pi/agent/auth.json`:
 
 - `anthropic` — Anthropic OAuth token
 - `openai-codex` — Codex access token (also reads `~/.codex/auth.json` for the account ID)
-- `github-copilot` — GitHub Copilot OAuth token (falls back to `gh auth token` if needed)
+- `github-copilot` — GitHub Copilot OAuth token. For Enterprise Cloud, the plugin reads the GHE.com tenant from the Pi credential’s `enterpriseUrl`. The `gh auth token` fallback uses the same host.
 - `openrouter` — OpenRouter API key (Bearer token)
 - `synthetic` — Synthetic API key (set the `SYNTHETIC_API_KEY` environment variable)
 - `xai` — Grok/xAI OAuth access token
