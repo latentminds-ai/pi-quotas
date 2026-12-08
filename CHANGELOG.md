@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Set `PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN` to check subscription usage alongside an Anthropic inference API key (#29).
+
 ### Fixed
 - GitHub Copilot quota checks use the configured GitHub Enterprise Cloud tenant (#35).
 - Z.ai credit-based plans now display their quota windows and remaining credits (#38, #39).

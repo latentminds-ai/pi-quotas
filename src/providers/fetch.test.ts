@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  fetchAnthropicQuotas,
   fetchAnthropicQuotasWithToken,
   fetchCodexQuotasWithToken,
   fetchGitHubCopilotQuotas,
@@ -64,6 +65,33 @@ describe("fetchAnthropicQuotasWithToken", () => {
       expect(result.data.provider).toBe("anthropic");
       expect(result.data.windows).toHaveLength(2);
     }
+  });
+});
+
+describe("Anthropic quota credentials", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses a quota-only OAuth token alongside a Pi inference key", async () => {
+    vi.stubEnv("PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-quota-only");
+    const auth = AuthStorage.inMemory({ anthropic: { type: "api_key", key: "sk-ant-api03-inference" } });
+    const resolveInferenceKey = vi.spyOn(auth, "getApiKey");
+    const fetch = vi.fn().mockResolvedValue(Response.json({ five_hour: { utilization: 21 } }));
+    globalThis.fetch = fetch;
+
+    expect((await fetchAnthropicQuotas(auth)).success).toBe(true);
+    expect(resolveInferenceKey).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith("https://api.anthropic.com/api/oauth/usage",
+      expect.objectContaining({ headers: expect.objectContaining({
+        Authorization: "Bearer sk-ant-oat01-quota-only",
+      }) }));
+  });
+
+  it("keeps direct API keys inapplicable when the override is blank", async () => {
+    vi.stubEnv("PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN", " ");
+    const auth = AuthStorage.inMemory({ anthropic: { type: "api_key", key: "sk-ant-api03-inference" } });
+    globalThis.fetch = vi.fn();
+    expect(await fetchAnthropicQuotas(auth)).toMatchObject({ error: { kind: "not_applicable" } });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });
 

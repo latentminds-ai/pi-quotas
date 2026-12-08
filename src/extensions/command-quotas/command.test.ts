@@ -10,6 +10,7 @@ import { registerQuotasCommands } from "./command.js";
 // tests into live network calls. Keep them hermetic.
 const CREDENTIAL_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
+  "PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN",
   "OPENAI_API_KEY",
   "OPENROUTER_API_KEY",
   "SYNTHETIC_API_KEY",

@@ -330,10 +330,9 @@ export async function fetchAnthropicQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  return fetchAnthropicQuotasWithToken(
-    await providerAccessToken(authStorage, "anthropic"),
-    signal,
-  );
+  const accessToken = process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
+    || await providerAccessToken(authStorage, "anthropic");
+  return fetchAnthropicQuotasWithToken(accessToken, signal);
 }
 
 export async function fetchCodexQuotas(
