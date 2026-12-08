@@ -118,3 +118,42 @@ describe("token-status refresh", () => {
     expect(status).toBe("5h:$1.00 · wk:$1.00 · mo:$3.00");
   });
 });
+
+describe("session replacement", () => {
+  it("retires the timer when a captured context becomes stale", async () => {
+    const { pi, emit, broadcast } = createFakePi();
+    await tokenStatusExtension(pi);
+    const ctx = createContext("opencode-go");
+    await emit("session_start", ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    const assertStale = vi.fn(() => {
+      throw new Error("This extension ctx is stale after session replacement or reload.");
+    });
+    for (const key of ["model", "hasUI", "ui"]) {
+      Object.defineProperty(ctx, key, { get: assertStale });
+    }
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    broadcast(CONFIG_UPDATED, { config: { tokenStatus: true } });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(aggregate).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards an in-flight result and refreshes the replacement session", async () => {
+    const { pi, emit } = createFakePi();
+    await tokenStatusExtension(pi);
+    const previous = createContext("opencode-go");
+    const current = createContext("opencode-go");
+    let finishPrevious!: () => void;
+    aggregate.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      finishPrevious = () => reject(new Error("session read failed"));
+    }));
+    await emit("session_start", previous);
+    await emit("session_start", current);
+    finishPrevious();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(previous.ui.setStatus).not.toHaveBeenCalled();
+    expect(current.ui.setStatus).toHaveBeenCalledTimes(1);
+  });
+});
