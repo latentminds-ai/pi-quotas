@@ -23,6 +23,7 @@ const { fetcherMocks } = vi.hoisted(() => ({
 
 vi.mock("../providers/fetch.js", () => ({
   PROVIDER_FETCHERS: fetcherMocks,
+  anthropicQuotaToken: fetcherMocks.anthropic,
 }));
 
 const authStorage = {} as AuthStorage;
