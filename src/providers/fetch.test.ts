@@ -7,9 +7,12 @@ import {
   fetchAnthropicQuotas,
   fetchAnthropicQuotasWithToken,
   fetchCodexQuotasWithToken,
+  fetchCursorQuotas,
+  fetchCursorQuotasWithToken,
   fetchGitHubCopilotQuotas,
   fetchGitHubCopilotQuotasWithToken,
   fetchKimiCodingQuotasWithToken,
+  fetchMinimaxGlobalQuotasWithToken,
   fetchOllamaCloudQuotasWithToken,
   fetchOpenCodeGoQuotas,
   fetchOpenRouterQuotasWithToken,
@@ -24,6 +27,158 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
+});
+
+describe("fetchMinimaxGlobalQuotasWithToken", () => {
+  const quotaResponse = {
+    base_resp: { status_code: 0 },
+    model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 25, current_weekly_remaining_percent: 80,
+    }],
+  };
+
+  it("uses the documented Global token-plan endpoint with a bearer key", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(quotaResponse));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result).toMatchObject({
+      success: true, data: { provider: "minimax-global", windows: [{ usedPercent: 75 }, { usedPercent: 20 }] },
+    });
+    expect(globalThis.fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://www.minimax.io/v1/token_plan/remains",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer sk-cp-test" }) }),
+    );
+  });
+
+  it("uses the Global CLI endpoint if the documented route is missing", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(quotaResponse));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result.success).toBe(true);
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(2, "https://api.minimax.io/v1/token_plan/remains", expect.anything());
+  });
+
+  it("preserves the API error without retrying rejected credentials", async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async () => Response.json({
+      base_resp: { status_code: 1004, status_msg: "invalid key" },
+    }));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result).toMatchObject({ success: false, error: { message: "invalid key", kind: "http" } });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns empty windows for a valid media-only response", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({
+      model_remains: [{ model_name: "video", current_interval_remaining_percent: 0 }],
+    }));
+    expect(await fetchMinimaxGlobalQuotasWithToken("sk-cp-test")).toMatchObject({
+      success: true, data: { windows: [] },
+    });
+  });
+
+  it("reports a successful HTTP response with no model list as malformed", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({ base_resp: { status_code: 0 } }));
+    expect(await fetchMinimaxGlobalQuotasWithToken("sk-cp-test")).toMatchObject({
+      success: false, error: { kind: "http", message: expect.stringContaining("model_remains") },
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns config error when the Coding Plan key is missing", async () => {
+    const result = await fetchMinimaxGlobalQuotasWithToken(undefined);
+    expect(result).toMatchObject({ success: false, error: { kind: "config" } });
+  });
+});
+
+describe("fetchCursorQuotasWithToken", () => {
+  it("exchanges the SDK key, posts to Cursor's Connect endpoint, and parses usage", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        accessToken: "cursor-access-token",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        enabled: true,
+        billingCycleStart: 1769904000000,
+        billingCycleEnd: 1772323200000,
+        planUsage: { limit: 40000, remaining: 32000, totalPercentUsed: 20 },
+      }), { status: 200 })) as any;
+
+    const result = await fetchCursorQuotasWithToken("cursor-sdk-key");
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.provider).toBe("cursor");
+      expect(result.data.windows[0]).toMatchObject({ label: "Plan", usedPercent: 20 });
+    }
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(
+      1,
+      "https://api2.cursor.sh/auth/exchange_user_api_key",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ Authorization: "Bearer cursor-sdk-key" }),
+      }),
+    );
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(
+      2,
+      "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+      expect.objectContaining({
+        method: "POST",
+        body: "{}",
+        headers: expect.objectContaining({
+          Authorization: "Bearer cursor-access-token",
+          "Connect-Protocol-Version": "1",
+          "Content-Type": "application/json",
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    ["stored-key", "stored-key"],
+    [undefined, "env-key"],
+  ])("resolves the Pi credential or CURSOR_API_KEY", async (storedKey, expectedKey) => {
+    vi.stubEnv("CURSOR_API_KEY", "env-key");
+    try {
+      const authStorage = AuthStorage.inMemory();
+      if (storedKey) authStorage.set("cursor", { type: "api_key", key: storedKey });
+      const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+      globalThis.fetch = fetch;
+      await fetchCursorQuotas(authStorage);
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        "https://api2.cursor.sh/auth/exchange_user_api_key",
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: `Bearer ${expectedKey}` }),
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("explains how to configure an SDK key when no key is available", async () => {
+    const result = await fetchCursorQuotasWithToken(undefined);
+    expect(result).toMatchObject({
+      success: false,
+      error: {
+        kind: "config",
+        message: expect.stringContaining("Set CURSOR_API_KEY"),
+      },
+    });
+  });
+
+  it("returns a clear config error when the Cursor SDK key is rejected", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      error: { code: "unauthenticated", message: "Error" },
+    }), { status: 401 })) as any;
+
+    const result = await fetchCursorQuotasWithToken("invalid-token");
+    expect(result).toMatchObject({
+      success: false,
+      error: {
+        kind: "config",
+        message: expect.stringContaining("pi-cursor-sdk"),
+      },
+    });
+  });
 });
 
 describe("fetchAnthropicQuotasWithToken", () => {

@@ -1,5 +1,5 @@
 import type { OpenCodeGoWindow } from "./opencode-go.js";
-import { parseUsagePercent } from "./usage-percent.js";
+import { parseUsageNumber } from "./usage-number.js";
 import type { QuotaWindow } from "../types/quotas.js";
 import { safePercent } from "../utils/quotas-severity.js";
 
@@ -55,7 +55,7 @@ export function parseAnthropicUsage(data: any): QuotaWindow[] {
   const scopedWindows = new Map<string, QuotaWindow>();
   function addScopedWindow(name: unknown, percent: unknown, resetsAt: unknown): void {
     const model = typeof name === "string" ? name.trim() : "";
-    const used = parseUsagePercent(percent);
+    const used = parseUsageNumber(percent);
     if (!model || used === undefined || scopedWindows.has(model)) return;
     scopedWindows.set(model, {
       provider: "anthropic",
@@ -921,4 +921,138 @@ export function parseXaiUsage(data: any): QuotaWindow[] {
   }
 
   return windows;
+}
+
+/** Cursor plan usage for the current billing cycle. Monetary values are cents. */
+export function parseCursorUsage(data: any): QuotaWindow[] {
+  const plan = data?.planUsage;
+  const start = parseDateish(parseUsageNumber(data?.billingCycleStart) ?? data?.billingCycleStart);
+  const end = parseDateish(parseUsageNumber(data?.billingCycleEnd) ?? data?.billingCycleEnd);
+  const resetsAt = end.getTime() > 0 ? end : new Date(0);
+  const measuredSeconds = (end.getTime() - start.getTime()) / 1000;
+  const windowSeconds = start.getTime() > 0 && measuredSeconds > 0
+    ? Math.round(measuredSeconds)
+    : 30 * 24 * 60 * 60;
+  const cycle = { provider: "cursor", resetsAt, windowSeconds, showPace: false, nextLabel: "Resets" } as const;
+  const windows: QuotaWindow[] = [];
+
+  let planPercent = parseUsageNumber(plan?.totalPercentUsed);
+  const planLimit = parseUsageNumber(plan?.limit);
+  if (planPercent === undefined && planLimit !== undefined && planLimit > 0) {
+    const remaining = parseUsageNumber(plan.remaining);
+    const spent = remaining !== undefined
+      ? planLimit - remaining
+      : parseUsageNumber(plan.includedSpend) ?? parseUsageNumber(plan.totalSpend);
+    if (spent !== undefined) planPercent = safePercent(spent, planLimit);
+  }
+  for (const [label, usedPercent] of [
+    ["Plan", planPercent],
+    ["Cursor Models", parseUsageNumber(plan?.autoPercentUsed)],
+    ["Other Models", parseUsageNumber(plan?.apiPercentUsed)],
+  ] as const) {
+    if (usedPercent === undefined) continue;
+    windows.push({
+      ...cycle,
+      label,
+      usedPercent,
+      usedValue: usedPercent,
+      limitValue: 100,
+      limited: usedPercent >= 100,
+    });
+  }
+
+  const spend = data?.spendLimitUsage;
+  for (const scope of ["individual", "pooled"] as const) {
+    const limit = parseUsageNumber(spend?.[`${scope}Limit`]);
+    if (limit === undefined || limit <= 0) continue;
+    const remaining = parseUsageNumber(spend[`${scope}Remaining`]);
+    const used = parseUsageNumber(spend[`${scope}Used`]) ??
+      (remaining !== undefined ? Math.max(0, limit - remaining) : parseUsageNumber(spend.totalSpend));
+    if (used === undefined || used < 0) continue;
+    windows.push({
+      ...cycle,
+      label: "On-demand",
+      usedPercent: safePercent(used, limit),
+      usedValue: used / 100,
+      limitValue: limit / 100,
+      isCurrency: true,
+      limited: used >= limit,
+    });
+    break;
+  }
+
+  return windows;
+}
+
+// MiniMax's raw usage_count is a remaining count on legacy plans. Newer
+// responses may report a consumed count there. Match it to the authoritative
+// percentage when available, as MiniMax's CLI does in src/utils/quota.ts.
+function minimaxUsage(entry: Record<string, unknown>, prefix: string) {
+  const rawPercent = entry[`${prefix}_remaining_percent`];
+  const remainingPercent = parseUsageNumber(rawPercent);
+  const total = entry[`${prefix}_total_count`];
+  const count = entry[`${prefix}_usage_count`];
+  if (rawPercent !== undefined && remainingPercent === undefined) return undefined;
+
+  if (typeof total === "number" && Number.isFinite(total) && total > 0 &&
+      typeof count === "number" && count >= 0 && count <= total) {
+    const countPercent = (count / total) * 100;
+    if (remainingPercent === undefined) {
+      return { usedPercent: 100 - countPercent, usedValue: total - count, limitValue: total };
+    }
+    const asRemaining = Math.abs(countPercent - remainingPercent);
+    const asUsed = Math.abs(100 - countPercent - remainingPercent);
+    if (Math.min(asRemaining, asUsed) <= 1) {
+      return {
+        usedPercent: Math.max(0, Math.min(100, 100 - remainingPercent)),
+        usedValue: asUsed < asRemaining ? count : total - count,
+        limitValue: total,
+      };
+    }
+  }
+  if (remainingPercent === undefined) return undefined;
+  const usedPercent = Math.max(0, Math.min(100, 100 - remainingPercent));
+  return { usedPercent, usedValue: usedPercent, limitValue: 100 };
+}
+
+function minimaxWindow(entries: Record<string, unknown>[], weekly: boolean): QuotaWindow | undefined {
+  const prefix = weekly ? "current_weekly" : "current_interval";
+  let window: QuotaWindow | undefined;
+  for (const entry of entries) {
+    if (entry[`${prefix}_status`] === 3) continue; // Unlimited or outside the plan.
+    const usage = minimaxUsage(entry, prefix);
+    if (!usage || (window && window.usedPercent >= usage.usedPercent)) continue;
+
+    const start = parseDateish(entry[weekly ? "weekly_start_time" : "start_time"]).getTime();
+    const end = parseDateish(entry[weekly ? "weekly_end_time" : "end_time"]).getTime();
+    const remainsMs = entry[weekly ? "weekly_remains_time" : "remains_time"];
+    const fallbackReset = typeof remainsMs === "number" && Number.isFinite(remainsMs) && remainsMs > 0
+      ? Date.now() + remainsMs : 0;
+    const defaultSeconds = weekly ? 7 * 24 * 3600 : 5 * 3600;
+
+    window = {
+      provider: "minimax-global",
+      label: weekly ? "Weekly" : "5h",
+      ...usage,
+      resetsAt: new Date(end > 0 ? end : fallbackReset),
+      windowSeconds: start > 0 && end > start ? Math.round((end - start) / 1000) : defaultSeconds,
+      showPace: false,
+      limited: usage.usedPercent >= 100,
+      nextLabel: "Resets",
+    };
+  }
+  return window;
+}
+
+/** MiniMax Global Coding Plan rolling and weekly allowances. */
+export function parseMinimaxGlobalUsage(data: any): QuotaWindow[] {
+  const entries = data?.data?.model_remains ?? data?.model_remains;
+  if (!Array.isArray(entries)) return [];
+  // The general bucket is shared with coding. Older plans name the M-series
+  // explicitly, sometimes with a literal wildcard (MiniMax-M*).
+  const coding = entries.filter((entry) => typeof entry?.model_name === "string" &&
+    /^(?:general|minimax-m(?:\*|\d+(?:\.\d+)*(?:-(?:highspeed|flash|lightning))?))$/i.test(entry.model_name));
+  return [minimaxWindow(coding, false), minimaxWindow(coding, true)].filter(
+    (window): window is QuotaWindow => window !== undefined,
+  );
 }

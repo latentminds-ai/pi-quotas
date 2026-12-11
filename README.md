@@ -1,6 +1,6 @@
 # @latentminds/pi-quotas
 
-Quota monitoring for Pi. Shows remaining usage and rate limits for Antigravity CLI, Anthropic, OpenAI Codex, GitHub Copilot, OpenRouter, Synthetic, Grok, Z.ai, OpenCode Go, Kimi Code, and Ollama Cloud — directly in your Pi session.
+Quota monitoring for Pi. Shows remaining usage and rate limits for Antigravity CLI, Anthropic, OpenAI Codex, GitHub Copilot, OpenRouter, Synthetic, Grok, Z.ai, OpenCode Go, Kimi Code, Ollama Cloud, Cursor, and MiniMax Global — directly in your Pi session.
 
 ## Screenshots
 
@@ -48,6 +48,8 @@ pi -e npm:@latentminds/pi-quotas
 | `/opencode-go:quotas`| OpenCode Go quotas only                    |
 | `/kimi:quotas`       | Kimi Code quotas only                      |
 | `/ollama:quotas`     | Ollama Cloud quotas only                   |
+| `/cursor:quotas`     | Cursor quotas only                         |
+| `/minimax:quotas`    | MiniMax Global quotas only                 |
 | `/tokens`            | Cross-session token/cost usage            |
 | `/quotas:settings`   | Toggle individual features on or off       |
 
@@ -73,7 +75,7 @@ Automatic notifications when projected usage is on track to exceed limits before
 Use `/quotas:settings` to enable or disable:
 
 - Combined `/quotas` command
-- Per-provider commands (`/antigravity:quotas`, `/anthropic:quotas`, `/codex:quotas`, `/github:quotas`, `/openrouter:quotas`, `/synthetic:quotas`, `/grok:quotas`, `/zai:quotas`, `/opencode-go:quotas`, `/kimi:quotas`, `/ollama:quotas`)
+- Per-provider commands (`/antigravity:quotas`, `/anthropic:quotas`, `/codex:quotas`, `/github:quotas`, `/openrouter:quotas`, `/synthetic:quotas`, `/grok:quotas`, `/zai:quotas`, `/opencode-go:quotas`, `/kimi:quotas`, `/ollama:quotas`, `/cursor:quotas`, `/minimax:quotas`)
 - Footer status widget
 - Quota warning notifications
 - **Defer to Synthetic** — when both pi-quotas and [pi-synthetic](https://www.npmjs.com/package/@aliou/pi-synthetic) are loaded, pi-quotas hides its own Synthetic footer to avoid showing duplicate quota information. Enabled by default; disable if you prefer to see both footers.
@@ -96,6 +98,8 @@ Settings can be saved globally (`~/.pi/agent/extensions/quotas.json`) or per-pro
 | OpenCode Go    | Rolling 5h, weekly, monthly                                   | Percent-of-limit utilisation from the official `/zen/go/v1/usage` endpoint; reset times from `resetsAt`    |
 | Kimi Code      | Rolling 5h, weekly                                           | Coding Plan request allowances with reset times                                                        |
 | Ollama Cloud   | 5h, 7d                                                       | Rolling session (5h) and weekly (7d) usage fractions from the `/api/usage` endpoint                  |
+| Cursor         | Billing cycle, model groups, on-demand                      | Current plan, Cursor/other-model percentages, and optional on-demand spending                        |
+| MiniMax Global | 5h, weekly                                                   | Global Token Plan usage from the general or M-series coding bucket with the least quota left in each window            |
 
 
 ## Credentials
@@ -112,10 +116,12 @@ pi-quotas reads existing Pi auth entries from `~/.pi/agent/auth.json`:
 - `opencode-go` — OpenCode Go API key (from `pi /login opencode-go`, or set `OPENCODE_GO_API_KEY`). Quotas come from the official `https://opencode.ai/zen/go/v1/usage` endpoint; a standalone `~/.config/opencode/opencode-quota/opencode-go.json` with an `"apiKey"` field also works, as does the OpenCode CLI `~/.local/share/opencode/auth.json`
 - `kimi-coding` — Kimi Code OAuth access token
 - `ollama-cloud` — Ollama Cloud API key (also reads `OLLAMA_API_KEY` if set)
+- `cursor` — Cursor SDK API key configured by [`pi-cursor-sdk`](https://github.com/fitchmultz/pi-cursor-sdk) through Pi auth, or `CURSOR_API_KEY`. The extension exchanges this key for an access token before requesting dashboard usage.
+- `minimax-global` — MiniMax Coding Plan key from Pi auth, or `MINIMAX_CODING_API_KEY` / `MINIMAX_API_KEY`
 
 For Antigravity, sign into the official CLI (1.5.22 or later) with your Google account and make `agy` available on Pi’s PATH. Quota checks run `agy usage --json`. The dashboard, footer and warnings show the CLI account’s quota, which can differ from the account used by Pi. Buckets that report only a remaining count are omitted because they do not provide a percentage. [Google Antigravity CLI usage](https://antigravity.google/docs/cli/commands/usage/)
 
-For Synthetic, export `SYNTHETIC_API_KEY` in your shell or Pi environment.
+No additional setup is required for native Pi providers. Cursor uses a Cursor SDK API key. Synthetic requires `SYNTHETIC_API_KEY` in Pi auth or the environment.
 
 ## Requirements
 

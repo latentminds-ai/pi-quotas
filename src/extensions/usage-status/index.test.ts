@@ -20,12 +20,12 @@ vi.mock("../../config.js", () => ({
   },
 }));
 
-vi.mock("../../lib/quotas.js", async (load) => ({
-  ...await load<typeof import("../../lib/quotas.js")>(),
-  fetchProviderQuotas: vi.fn(async () => ({
+vi.mock(import("../../lib/quotas.js"), async (importOriginal) => ({
+  ...await importOriginal(),
+  fetchProviderQuotas: vi.fn<typeof fetchProviderQuotas>().mockResolvedValue({
     success: true,
     data: { provider: "anthropic", windows: [] },
-  })),
+  }),
 }));
 
 const STALE_CONTEXT_ERROR =
@@ -173,6 +173,31 @@ describe("usage-status extension lifecycle", () => {
     expect(listenerCount("quotas:config:updated")).toBe(0);
     expect(listenerCount("synthetic:extensions:register")).toBe(0);
     expect(listenerCount("quotas:extensions:request")).toBe(0);
+  });
+
+  it("resolves pi's minimax provider to the minimax-global quota provider", async () => {
+    const { pi, emitExtensionEvent } = createFakePi();
+    const { ctx } = createContext("minimax");
+
+    vi.mocked(fetchProviderQuotas).mockResolvedValueOnce({
+      success: true,
+      data: { provider: "minimax-global", windows: [{
+        provider: "minimax-global", label: "5h", usedPercent: 90, usedValue: 90, limitValue: 100,
+        resetsAt: new Date(0), windowSeconds: 18000,
+      }] },
+    });
+
+    await usageStatusExtension(pi);
+    await emitExtensionEvent("session_start", ctx);
+
+    await vi.waitFor(() => {
+      expect(fetchProviderQuotas).toHaveBeenCalledWith(
+        expect.anything(),
+        "minimax-global",
+      );
+      expect(ctx.ui.setStatus).toHaveBeenCalledWith("pi-quotas-usage", expect.stringContaining("10%"));
+    });
+    await emitExtensionEvent("session_shutdown", ctx);
   });
 
   it("clears the footer silently for not_applicable credentials instead of warning", async () => {

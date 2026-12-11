@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Antigravity CLI account quotas in the dashboard, footer, warnings and `/antigravity:quotas`, with the CLI’s shared model group labels. Thanks to @FRFlo (#33).
+- MiniMax Global users can check five-hour and weekly coding quotas with `/minimax:quotas`, in the footer, and through quota warnings. Thanks to @guilty-p01nt3r (#47).
+- Cursor quota monitoring shows billing-cycle plan usage, model-group percentages, and on-demand spending with a Cursor SDK API key. Thanks to @guilty-p01nt3r (#46).
+
+### Fixed
+- Anthropic quota checks share in-flight requests per credential and honor HTTP 429 retry times on manual and background refresh. A transient failure can reuse that credential’s last snapshot for up to 15 minutes. Thanks to @jagaliano (#40).
 
 ### Changed
 - The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).

@@ -1,14 +1,202 @@
 import { describe, expect, it } from "vitest";
 import { parseAnthropicUsage } from "./providers.js";
 import { parseCodexUsage } from "./providers.js";
+import { parseCursorUsage } from "./providers.js";
 import { parseGitHubCopilotUsage } from "./providers.js";
 import { parseKimiCodingUsage } from "./providers.js";
+import { parseMinimaxGlobalUsage } from "./providers.js";
 import { parseOllamaCloudUsage } from "./providers.js";
 import { parseOpenRouterUsage } from "./providers.js";
 import { parseSyntheticUsage } from "./providers.js";
 import { parseXaiUsage } from "./providers.js";
 import { parseZaiUsage } from "./providers.js";
 import { parseOpenCodeGoUsage } from "./providers.js";
+
+describe("parseMinimaxGlobalUsage", () => {
+  it.each([null, "", "  ", false, {}, "unknown"])(
+    "skips an invalid remaining percentage (%j) and preserves zero",
+    (invalid) => {
+      expect(parseMinimaxGlobalUsage({ model_remains: [{
+        model_name: "general",
+        current_interval_remaining_percent: invalid,
+        current_interval_total_count: 100,
+        current_interval_usage_count: 0,
+        current_weekly_remaining_percent: "0",
+      }] })).toMatchObject([{ label: "Weekly", usedPercent: 100, limited: true }]);
+    },
+  );
+
+  it.each(["video", "MiniMax-Hailuo-2.3", "MiniMax-H3", "speech-hd", "music-3.0", "image-01", "", "future-bucket"])(
+    "ignores the non-coding or unknown bucket %j",
+    (model_name) => {
+      expect(parseMinimaxGlobalUsage({ model_remains: [{
+        model_name,
+        current_interval_remaining_percent: 0,
+        current_weekly_remaining_percent: 1,
+      }] })).toEqual([]);
+    },
+  );
+
+  it("reads legacy count-only quotas from MiniMax's published CLI fixture", () => {
+    // Credential-free excerpt from MiniMax-AI/cli/test/fixtures/quota-response.json
+    // at 95de8fee916b1f1ae1d96069b31b9d7be05ed391.
+    const windows = parseMinimaxGlobalUsage({
+      base_resp: { status_code: 0, status_msg: "success" },
+      model_remains: [{
+        model_name: "MiniMax-M*",
+        start_time: 1776355200000,
+        end_time: 1776373200000,
+        current_interval_total_count: 1500,
+        current_interval_usage_count: 228,
+        current_weekly_total_count: 0,
+        current_weekly_usage_count: 0,
+      }],
+    });
+    expect(windows).toMatchObject([{
+      label: "5h", usedPercent: 84.8, usedValue: 1272, limitValue: 1500,
+      resetsAt: new Date(1776373200000), windowSeconds: 18000,
+    }]);
+  });
+
+  it.each([
+    [50, 150, 200], [150, 150, 200], [110, 75, 100], [null, 75, 100],
+  ])("uses only counts consistent with the reported remaining percentage (%s)", (count, used, limit) => {
+    expect(parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "MiniMax-M2.7-highspeed",
+      current_weekly_remaining_percent: 25,
+      current_weekly_usage_count: count,
+      current_weekly_total_count: 200,
+    }] })).toMatchObject([{ usedPercent: 75, usedValue: used, limitValue: limit }]);
+  });
+
+  it("skips unlimited windows even if the service includes a placeholder percentage", () => {
+    expect(parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 100,
+      current_weekly_status: 3, current_weekly_remaining_percent: 0,
+    }] })).toMatchObject([{ label: "5h", usedPercent: 0 }]);
+  });
+
+  it("uses the standard window length when the API only supplies an end time", () => {
+    const [window] = parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 20,
+      start_time: null, end_time: 1776373200000,
+    }] });
+    expect(window.windowSeconds).toEqual(18000);
+  });
+
+  it("interprets small remaining durations in milliseconds", () => {
+    const now = Date.now();
+    const [window] = parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 20, remains_time: 15000,
+    }] });
+    expect(window.resetsAt.getTime()).toBeGreaterThanOrEqual(now + 15000);
+    expect(window.resetsAt.getTime()).toBeLessThanOrEqual(Date.now() + 15000);
+  });
+  it("uses the most-consumed model and converts remaining to used", () => {
+    const windows = parseMinimaxGlobalUsage({
+      data: {
+        model_remains: [
+          {
+            model_name: "video",
+            current_interval_remaining_percent: 1,
+            current_weekly_remaining_percent: 1,
+          },
+          {
+            model_name: "MiniMax-M2",
+            current_interval_remaining_percent: 60,
+            current_weekly_remaining_percent: 80,
+          },
+          {
+            model_name: "MiniMax-M2.5",
+            current_interval_remaining_percent: 10,
+            current_weekly_remaining_percent: 50,
+          },
+        ],
+      },
+    });
+
+    expect(windows).toHaveLength(2);
+    expect(windows[0]).toMatchObject({ provider: "minimax-global", label: "5h", usedPercent: 90 });
+    expect(windows[1]).toMatchObject({ provider: "minimax-global", label: "Weekly", usedPercent: 50 });
+  });
+});
+
+describe("parseCursorUsage", () => {
+  it.each([
+    {},
+    { limit: 5000 },
+    { limit: 0, totalSpend: 100 },
+    { totalPercentUsed: null, limit: 5000, remaining: "" },
+  ])("omits a plan without measurable usage (%j)", (planUsage) => {
+    expect(parseCursorUsage({ planUsage })).toEqual([]);
+  });
+
+  it("preserves explicit zero percentages and ignores missing model usage", () => {
+    expect(parseCursorUsage({
+      planUsage: { totalPercentUsed: 0, autoPercentUsed: "0", apiPercentUsed: null },
+    })).toMatchObject([
+      { label: "Plan", usedPercent: 0 },
+      { label: "Cursor Models", usedPercent: 0 },
+    ]);
+  });
+
+  it.each([{}, { planUsage: {} }])("keeps a zero-spend budget without a measurable plan", (plan) => {
+    expect(parseCursorUsage({
+      ...plan,
+      spendLimitUsage: { individualLimit: 5000, individualUsed: 0 },
+    })).toMatchObject([{ label: "On-demand", usedValue: 0, limitValue: 50, usedPercent: 0 }]);
+  });
+
+  it("omits a spending limit with no spend or remaining amount", () => {
+    expect(parseCursorUsage({ spendLimitUsage: { individualLimit: 5000 } })).toEqual([]);
+  });
+
+  it("uses pooled spending with a pooled limit", () => {
+    expect(parseCursorUsage({
+      spendLimitUsage: { pooledLimit: "10000", pooledUsed: 1250, individualUsed: 0 },
+    })).toMatchObject([{ label: "On-demand", usedValue: 12.5, limitValue: 100 }]);
+  });
+
+  it("derives plan usage from the remaining allowance when total spend includes bonuses", () => {
+    expect(parseCursorUsage({
+      planUsage: { limit: 5000, remaining: 4000, totalSpend: 2500 },
+    })).toMatchObject([{ label: "Plan", usedPercent: 20 }]);
+  });
+
+  it("reads protobuf JSON millisecond timestamps for the billing cycle", () => {
+    const [window] = parseCursorUsage({
+      billingCycleStart: "1769904000000",
+      billingCycleEnd: "1772323200000",
+      planUsage: { totalPercentUsed: 0 },
+    });
+    expect(window.resetsAt.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+    expect(window.windowSeconds).toBe(28 * 86400);
+  });
+
+  it("maps plan, model, and on-demand allowances", () => {
+    const windows = parseCursorUsage({
+      billingCycleStart: "2026-02-01T00:00:00Z",
+      billingCycleEnd: "2026-03-01T00:00:00Z",
+      planUsage: {
+        limit: 40000,
+        remaining: 32000,
+        totalPercentUsed: 20,
+        autoPercentUsed: 12.5,
+        apiPercentUsed: 7.5,
+      },
+      spendLimitUsage: { individualLimit: 5000, individualRemaining: 1000 },
+    });
+
+    expect(windows.map(({ label, usedPercent }) => ({ label, usedPercent }))).toEqual([
+      { label: "Plan", usedPercent: 20 },
+      { label: "Cursor Models", usedPercent: 12.5 },
+      { label: "Other Models", usedPercent: 7.5 },
+      { label: "On-demand", usedPercent: 80 },
+    ]);
+    expect(windows[0].resetsAt.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+    expect(windows[3]).toMatchObject({ isCurrency: true, usedValue: 40, limitValue: 50 });
+  });
+});
 
 describe("parseAnthropicUsage", () => {
   it("maps oauth usage response into quota windows", () => {
