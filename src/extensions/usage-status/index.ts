@@ -56,9 +56,9 @@ export function formatStatus(ctx: Pick<ExtensionContext, "ui">, windows: WindowS
     .map((w) => {
       const core = formatWindowStatus(theme, w);
       const hasUsage = w.usedPercent > 0 || (w.usedValue != null && w.usedValue > 0);
-      const shouldShowReset = w.resetsAt && (hasUsage || w.severity !== "none");
-      const resetTime = shouldShowReset ? formatFooterResetTime(w.resetsAt!) : "";
-      const reset = resetTime ? theme.fg("dim", ` ${resetTime}`) : "";
+      const reset = w.resetsAt && (hasUsage || w.severity !== "none")
+        ? theme.fg("dim", ` ${formatFooterResetTime(w.resetsAt)}`)
+        : "";
       return `${core}${reset}`;
     })
     .join(theme.fg("dim", " · "));

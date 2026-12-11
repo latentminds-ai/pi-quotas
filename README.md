@@ -61,7 +61,7 @@ The combined dashboard hides providers with no configured subscription, credenti
 
 ### Footer status widget
 
-When your active model is from a supported provider, the Pi footer shows real-time quota headroom - updated every 60 seconds and on each turn. Colours shift from green → amber → red as usage climbs.
+When your active model is from a supported provider, the Pi footer shows real-time quota headroom - updated every 60 seconds and on each turn. Colours shift from green → amber → red as usage climbs. For example, `5h:91% (2h 19m)` means 91% of the five-hour quota remains and it resets in two hours and nineteen minutes. Unused windows omit the countdown.
 
 ### Quota warnings
 

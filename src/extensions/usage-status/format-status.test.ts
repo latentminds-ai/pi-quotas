@@ -43,7 +43,7 @@ describe("formatWindowStatus", () => {
       limitValue: 100,
     };
     const result = formatWindowStatus(theme, w);
-    expect(result).toContain("91%");
+    expect(result).toBe("[dim]5h:[/dim][success]91%[/success]");
     expect(result).toContain("[success]");
   });
 
@@ -136,6 +136,18 @@ describe("formatWindowStatus", () => {
       expect(result).toContain("(2h 19m)");
       expect(result).not.toContain("(3h)");
     }
+  });
+
+  it("separates windows and hides the reset countdown for unused quota", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-06T05:00:00Z"));
+    const unused: WindowStatus = {
+      label: "5h", usedPercent: 0, severity: "none",
+      resetsAt: "2026-05-06T07:00:00Z", limited: false,
+    };
+    const plain = { ui: { theme: { fg: (_color: string, text: string) => text } } };
+    const footer = formatStatus(plain as any, [unused, { ...unused, label: "7d", usedPercent: 9 }]);
+    expect(footer).toBe("5h:100% · 7d:91% (2h)");
   });
 
   it("preserves reset display for tracking-only windows with usedValue", () => {
