@@ -24,6 +24,7 @@ beforeEach(() => {
   // Providers that fall back to credential files (OpenCode Go, Codex) would
   // otherwise pick up the developer's real keys from their home directory.
   vi.stubEnv("HOME", join(tmpdir(), "pi-quotas-test-no-home"));
+  vi.stubEnv("PATH", "");
   globalThis.fetch = vi.fn().mockRejectedValue(
     new Error("network disabled in tests"),
   );

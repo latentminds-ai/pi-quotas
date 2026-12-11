@@ -112,6 +112,22 @@ afterEach(() => {
 });
 
 describe("usage-status extension lifecycle", () => {
+  it.each(["google-antigravity", "antigravity"])("routes %s to the CLI quota account and identifies it in the footer", async (id) => {
+    const { pi, emitExtensionEvent } = createFakePi();
+    const { ctx, setStatus } = createContext(id);
+    vi.mocked(fetchProviderQuotas).mockResolvedValueOnce({ success: true, data: {
+      provider: "google-antigravity", windows: [{
+        provider: "google-antigravity", label: "Claude and GPT models · weekly",
+        usedPercent: 50, usedValue: 50, limitValue: 100, resetsAt: new Date(0), windowSeconds: 604800,
+      }],
+    } });
+    await usageStatusExtension(pi);
+    await emitExtensionEvent("session_start", ctx);
+    await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith("pi-quotas-usage", expect.stringContaining("CLI")));
+    expect(fetchProviderQuotas).toHaveBeenCalledWith(expect.anything(), "google-antigravity");
+    await emitExtensionEvent("session_shutdown", ctx);
+  });
+
   it("ignores interval refreshes for stale session contexts", async () => {
     vi.useFakeTimers();
     const { pi, emitExtensionEvent } = createFakePi();

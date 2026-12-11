@@ -1,4 +1,5 @@
 export type SupportedQuotaProvider =
+  | "google-antigravity"
   | "anthropic"
   | "openai-codex"
   | "github-copilot"

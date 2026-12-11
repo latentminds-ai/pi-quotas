@@ -73,7 +73,7 @@ function shouldShowInStatus(window: QuotaWindow): boolean {
 
 export function toWindowStatus(window: QuotaWindow): WindowStatus {
   return {
-    label: window.label,
+    label: window.provider === "google-antigravity" ? `CLI ${window.label}` : window.label,
     usedPercent: window.usedPercent,
     severity: assessWindow(window).severity,
     resetsAt: window.resetsAt.getTime() > 0 ? window.resetsAt.toISOString() : null,

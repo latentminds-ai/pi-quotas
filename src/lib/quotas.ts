@@ -4,6 +4,7 @@ import { anthropicQuotaToken, fetchAnthropicQuotasWithToken, PROVIDER_FETCHERS }
 import type { QuotasResult, SupportedQuotaProvider } from "../types/quotas.js";
 
 export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
+  "google-antigravity",
   "anthropic",
   "openai-codex",
   "github-copilot",
@@ -19,6 +20,7 @@ export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
 ];
 
 export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
+  "google-antigravity": "Antigravity CLI",
   anthropic: "Anthropic",
   "openai-codex": "OpenAI Codex",
   "github-copilot": "GitHub Copilot",
@@ -34,6 +36,7 @@ export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
 };
 
 const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
+  "google-antigravity": 60_000,
   anthropic: 5 * 60_000,
   "openai-codex": 60_000,
   "github-copilot": 5 * 60_000,
@@ -104,6 +107,7 @@ export function resolveQuotaProvider(
   provider: string | undefined,
 ): SupportedQuotaProvider | undefined {
   if (provider === "minimax") return "minimax-global";
+  if (provider === "antigravity") return "google-antigravity";
   return isSupportedProvider(provider) ? provider : undefined;
 }
 

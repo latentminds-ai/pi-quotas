@@ -1,3 +1,4 @@
+import { fetchAntigravityQuotas } from "./antigravity.js";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -724,6 +725,7 @@ export async function fetchMinimaxGlobalQuotas(
 }
 
 export const PROVIDER_FETCHERS = {
+  "google-antigravity": fetchAntigravityQuotas,
   anthropic: fetchAnthropicQuotas,
   "openai-codex": fetchCodexQuotas,
   "github-copilot": fetchGitHubCopilotQuotas,

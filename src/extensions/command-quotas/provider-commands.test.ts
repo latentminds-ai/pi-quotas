@@ -5,6 +5,12 @@ import {
 } from "./provider-commands.js";
 
 describe("getProviderCommandInfo", () => {
+  it("offers a named command for Antigravity CLI account quotas", () => {
+    expect(getProviderCommandInfo("google-antigravity")).toEqual({
+      provider: "google-antigravity", commandName: "antigravity:quotas", title: "Antigravity CLI Quotas",
+    });
+  });
+
   it("maps anthropic to anthropic:quotas", () => {
     const info = getProviderCommandInfo("anthropic");
     expect(info).toMatchObject<Partial<ProviderCommandInfo>>({
