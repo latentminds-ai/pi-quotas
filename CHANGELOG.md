@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Antigravity CLI account quotas in the dashboard, footer, warnings and `/antigravity:quotas`, with the CLI’s shared model group labels. Thanks to @FRFlo (#33).
+
 ### Changed
 - The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).
 

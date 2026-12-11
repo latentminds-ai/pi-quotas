@@ -10,6 +10,12 @@ export function getProviderCommandInfo(
   provider: SupportedQuotaProvider,
 ): ProviderCommandInfo {
   switch (provider) {
+    case "google-antigravity":
+      return {
+        provider,
+        commandName: "antigravity:quotas",
+        title: "Antigravity CLI Quotas",
+      };
     case "anthropic":
       return {
         provider,

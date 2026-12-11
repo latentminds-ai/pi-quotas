@@ -3,6 +3,7 @@ import { PROVIDER_FETCHERS } from "../providers/fetch.js";
 import type { QuotasResult, SupportedQuotaProvider } from "../types/quotas.js";
 
 export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
+  "google-antigravity",
   "anthropic",
   "openai-codex",
   "github-copilot",
@@ -16,6 +17,7 @@ export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
 ];
 
 export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
+  "google-antigravity": "Antigravity CLI",
   anthropic: "Anthropic",
   "openai-codex": "OpenAI Codex",
   "github-copilot": "GitHub Copilot",
@@ -29,6 +31,7 @@ export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
 };
 
 const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
+  "google-antigravity": 60_000,
   anthropic: 5 * 60_000,
   "openai-codex": 60_000,
   "github-copilot": 5 * 60_000,
@@ -87,6 +90,11 @@ export function isSupportedProvider(
   provider: string | undefined,
 ): provider is SupportedQuotaProvider {
   return SUPPORTED_PROVIDERS.includes(provider as SupportedQuotaProvider);
+}
+
+export function quotaProviderForModel(provider: string | undefined): SupportedQuotaProvider | undefined {
+  if (provider === "antigravity") return "google-antigravity";
+  return isSupportedProvider(provider) ? provider : undefined;
 }
 
 export function clearQuotaCache(provider?: SupportedQuotaProvider): void {
