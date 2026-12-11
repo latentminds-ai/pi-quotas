@@ -27,7 +27,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          # npm 11 supports trusted publishing through the job’s OIDC identity.
+          node-version: "24"
           cache: npm
           registry-url: https://registry.npmjs.org
 

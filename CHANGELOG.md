@@ -2,12 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-11
 
 ### Added
 - Set `PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN` to check subscription usage alongside an Anthropic inference API key (#29).
 
 ### Fixed
+- The token-status footer reads session history once per refresh and reuses unchanged files. This reduces idle CPU use and skips scans for non-Go providers (#53).
 - GitHub Copilot quota checks use the configured GitHub Enterprise Cloud tenant (#35).
 - Z.ai credit-based plans now display their quota windows and remaining credits (#38, #39).
 - OpenCode Go token status stops using replaced Pi sessions during background refreshes (#54).
