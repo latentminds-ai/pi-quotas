@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Anthropic quota checks share in-flight requests per credential and honor HTTP 429 retry times on manual and background refresh. A transient failure can reuse that credential’s last snapshot for up to 15 minutes. Thanks to @jagaliano (#40).
+
 ### Changed
 - The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).
 

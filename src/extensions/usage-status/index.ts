@@ -148,16 +148,11 @@ function createStatusRefresher() {
       if (requestGeneration !== generation || activeContext !== ctx) return;
 
       if (!result.success) {
+        lastStatus = undefined;
         // A "not applicable" result (e.g. a direct Anthropic API key with no
         // OAuth subscription usage) is expected, not a failure — show nothing
         // rather than a persistent "usage unavailable" warning.
-        if (result.error.kind === "not_applicable") {
-          setStatusSafely(ctx, undefined);
-          return;
-        }
-        // Rate-limited: clear silently. The 60-second refresh timer will retry
-        // automatically once the provider's rate-limit window resets.
-        if (result.error.kind === "rate_limited") {
+        if (result.error.kind === "not_applicable" || result.error.kind === "rate_limited") {
           setStatusSafely(ctx, undefined);
           return;
         }
@@ -185,8 +180,10 @@ function createStatusRefresher() {
 
   return {
     async refreshFor(ctx: ExtensionContext): Promise<void> {
+      const provider = getContextProvider(ctx);
+      if (activeContext !== ctx || activeProvider !== provider) lastStatus = undefined;
       activeContext = ctx;
-      activeProvider = getContextProvider(ctx);
+      activeProvider = provider;
       generation++;
       const requestGeneration = generation;
       if (!activeProvider || !isSupportedProvider(activeProvider)) {

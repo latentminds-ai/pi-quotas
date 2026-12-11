@@ -29,7 +29,7 @@ export type QuotasResult =
       success: true;
       data: { windows: QuotaWindow[]; provider: SupportedQuotaProvider };
     }
-  | { success: false; error: { message: string; kind: QuotasErrorKind } };
+  | { success: false; error: { message: string; kind: QuotasErrorKind; status?: number; retryAt?: number } };
 
 export interface QuotaWindow {
   provider: SupportedQuotaProvider;

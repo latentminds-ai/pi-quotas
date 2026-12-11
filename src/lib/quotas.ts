@@ -1,5 +1,6 @@
 import type { AuthStorage } from "@mariozechner/pi-coding-agent";
-import { PROVIDER_FETCHERS } from "../providers/fetch.js";
+import { createHash } from "node:crypto";
+import { anthropicQuotaToken, fetchAnthropicQuotasWithToken, PROVIDER_FETCHERS } from "../providers/fetch.js";
 import type { QuotasResult, SupportedQuotaProvider } from "../types/quotas.js";
 
 export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
@@ -28,14 +29,8 @@ export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
   "ollama-cloud": "Ollama Cloud",
 };
 
-/**
- * Cache freshness for each provider.
- * Anthropic uses the same 60 s window as pi-anthropic-auth’s
- * DEFAULT_USAGE_CACHE_MAX_AGE_MS so that background polling and the
- * on-demand /quotas command share the same rate behaviour.
- */
 const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
-  anthropic: 60_000,
+  anthropic: 5 * 60_000,
   "openai-codex": 60_000,
   "github-copilot": 5 * 60_000,
   openrouter: 60_000,
@@ -47,31 +42,16 @@ const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
   "ollama-cloud": 60_000,
 };
 
-/**
- * Mirrors pi-anthropic-auth’s UsageSnapshotCache design:
- * - lastSuccess stores only the most recent successful result.
- * - On any failure the caller receives lastSuccess (stale) when available,
- *   so the footer never shows “usage unavailable” just because one refresh
- *   hit a transient error.
- * - lastFailure stores the most recent failure when there is no known-good
- *   snapshot, so a burst of polls (or a repeated /quotas command) reuses one
- *   contained failure instead of re-hitting a failing endpoint.
- * - rateLimitedUntil prevents hammering the endpoint after a 429.
- */
 type CacheEntry = {
-  lastSuccess?: QuotasResult;
-  lastSuccessAt?: number;
-  lastFailure?: QuotasResult;
-  lastFailureAt?: number;
-  /** Set on 429 — don’t retry until this timestamp. */
-  rateLimitedUntil?: number;
+  result?: QuotasResult;
+  nextFetchAt: number;
+  snapshot?: { result: QuotasResult; expiresAt: number };
   inFlight?: Promise<QuotasResult>;
 };
 
-/** 2-hour backoff when a provider returns 429. */
-const RATE_LIMIT_BACKOFF_MS = 2 * 60 * 60_000;
-
+const ANTHROPIC_MAX_SNAPSHOT_AGE_MS = 15 * 60_000;
 const cache = new Map<SupportedQuotaProvider, CacheEntry>();
+let anthropicCache = new Map<string, CacheEntry>();
 
 /**
  * Convert an unexpected throw from a provider fetcher into a failure result.
@@ -114,6 +94,7 @@ export function isSupportedProvider(
 }
 
 export function clearQuotaCache(provider?: SupportedQuotaProvider): void {
+  if (!provider || provider === "anthropic") anthropicCache = new Map();
   if (provider) cache.delete(provider);
   else cache.clear();
 }
@@ -123,96 +104,70 @@ export async function fetchProviderQuotas(
   provider: SupportedQuotaProvider,
   options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<QuotasResult> {
-  const entry = cache.get(provider) ?? {};
-  const now = Date.now();
+  let entry: CacheEntry;
+  let fetchQuotas: () => Promise<QuotasResult>;
   const ttl = PROVIDER_TTLS_MS[provider];
-
-  // Still inside the rate-limit backoff window — return last good result
-  // (stale) if available, otherwise treat as not_applicable so nothing shows.
-  if (!options?.force && entry.rateLimitedUntil && now < entry.rateLimitedUntil) {
-    return entry.lastSuccess ?? {
-      success: false,
-      error: { message: "Rate limited", kind: "not_applicable" },
-    };
+  if (provider === "anthropic") {
+    const accounts = anthropicCache;
+    let token: string | undefined;
+    try {
+      token = await anthropicQuotaToken(authStorage);
+    } catch (error) {
+      return toFailureResult(provider, error);
+    }
+    if (!token) return fetchAnthropicQuotasWithToken(undefined);
+    const now = Date.now();
+    for (const [key, account] of accounts) {
+      if (!account.inFlight && account.nextFetchAt <= now && (account.snapshot?.expiresAt ?? 0) <= now) {
+        accounts.delete(key);
+      }
+    }
+    const key = createHash("sha256").update(token).digest("hex");
+    entry = accounts.get(key) ?? { nextFetchAt: 0 };
+    accounts.set(key, entry);
+    fetchQuotas = () => fetchAnthropicQuotasWithToken(token, options?.signal);
+  } else {
+    entry = cache.get(provider) ?? { nextFetchAt: 0 };
+    cache.set(provider, entry);
+    fetchQuotas = () => PROVIDER_FETCHERS[provider](authStorage, options?.signal);
   }
 
-  // Fresh successful result — return it as-is (mirrors isFresh() in
-  // pi-anthropic-auth’s UsageSnapshotCache).
-  if (
-    !options?.force &&
-    entry.lastSuccess &&
-    entry.lastSuccessAt &&
-    now - entry.lastSuccessAt < ttl
-  ) {
-    return entry.lastSuccess;
+  function visibleResult(result: QuotasResult): QuotasResult {
+    if (!result.success && entry.snapshot && Date.now() < entry.snapshot.expiresAt) {
+      return entry.snapshot.result;
+    }
+    return result;
   }
 
-  if (!options?.force && entry.inFlight) return entry.inFlight;
-
-  // Fresh failure with nothing better to show — reuse it. Without this, every
-  // poll would re-hit a failing endpoint and hand back a brand new failure
-  // object, which also breaks the "cached like any other result" contract.
-  if (
-    !options?.force &&
-    !entry.lastSuccess &&
-    entry.lastFailure &&
-    entry.lastFailureAt &&
-    now - entry.lastFailureAt < ttl
-  ) {
-    return entry.lastFailure;
+  if (entry.inFlight) return entry.inFlight;
+  const limited = entry.result?.success === false && entry.result.error.kind === "rate_limited";
+  if (entry.result && Date.now() < entry.nextFetchAt && (limited || !options?.force)) {
+    return visibleResult(entry.result);
   }
 
-  const promise = PROVIDER_FETCHERS[provider](authStorage, options?.signal)
+  entry.inFlight = fetchQuotas()
     .catch((err: unknown) => toFailureResult(provider, err))
-    .then((result: QuotasResult) => {
-      if (result.success) {
-        // Success — store as the new fresh snapshot (mirrors startRefresh in
-        // pi-anthropic-auth’s UsageSnapshotCache).
-        cache.set(provider, {
-          lastSuccess: result,
-          lastSuccessAt: Date.now(),
-        });
-        return result;
+    .then(result => {
+      const now = Date.now();
+      entry.result = result;
+      entry.nextFetchAt = now + ttl;
+      if (provider === "anthropic") {
+        if (result.success) {
+          entry.snapshot = { result, expiresAt: now + ANTHROPIC_MAX_SNAPSHOT_AGE_MS };
+        } else {
+          const { kind, retryAt, status } = result.error;
+          if (kind === "rate_limited") {
+            entry.nextFetchAt = retryAt ?? now + ttl;
+          } else if (kind !== "timeout" && kind !== "network" && !(status && status >= 500)) {
+            delete entry.snapshot;
+          }
+          if (kind === "cancelled") entry.nextFetchAt = now;
+        }
       }
-
-      // Failure — keep lastSuccess alive. On 429 apply the longer
-      // rate-limit backoff; other transient failures retry on next tick.
-      const rateLimitedUntil =
-        result.error.kind === "rate_limited"
-          ? Date.now() + RATE_LIMIT_BACKOFF_MS
-          : undefined;
-
-      // A stale last-good snapshot always wins over a fresh failure. Only
-      // memoize the failure when it is the best information we have.
-      if (!entry.lastSuccess) {
-        cache.set(provider, {
-          ...entry,
-          lastFailure: result,
-          lastFailureAt: Date.now(),
-          ...(rateLimitedUntil ? { rateLimitedUntil } : {}),
-        });
-        return result;
-      }
-
-      cache.set(provider, {
-        ...entry,
-        ...(rateLimitedUntil ? { rateLimitedUntil } : {}),
-      });
-
-      // Return stale last-good result when available (mirrors the catch branch
-      // in pi-anthropic-auth’s UsageSnapshotCache.get()).
-      return entry.lastSuccess ?? result;
+      return visibleResult(result);
     })
-    .finally(() => {
-      const current = cache.get(provider) ?? {};
-      if (current.inFlight === promise) {
-        delete current.inFlight;
-        cache.set(provider, current);
-      }
-    });
-
-  cache.set(provider, { ...entry, inFlight: promise });
-  return promise;
+    .finally(() => { delete entry.inFlight; });
+  return entry.inFlight;
 }
 
 export async function fetchAllProviderQuotas(

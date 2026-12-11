@@ -23,10 +23,6 @@ import {
 import { queryOpenCodeGoQuota } from "./opencode-go.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
-
-// Matches the Claude Code version Pi embeds in its Anthropic transport.
-// Keeps pi-quotas in the same CLI rate-limit bucket as Pi itself.
-const CLAUDE_CLI_VERSION = "2.1.251";
 const COPILOT_VERSION = "0.35.0";
 const EDITOR_VERSION = "vscode/1.107.0";
 
@@ -69,8 +65,9 @@ type FetchJsonResult =
   | {
       ok: false;
       status?: number;
+      retryAt?: number;
       message: string;
-      kind: "timeout" | "cancelled" | "http" | "rate_limited" | "network";
+      kind: "timeout" | "cancelled" | "http" | "network";
     };
 
 /**
@@ -101,6 +98,15 @@ function cleanHttpErrorMessage(body: string): string {
   return trimmed;
 }
 
+function retryAfterTime(header: string | null | undefined): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  const time = /^\d+$/.test(value)
+    ? Date.now() + Number(value) * 1000
+    : Date.parse(/^[A-Za-z]{3,9}[, ]/.test(value) ? value : "");
+  return Number.isFinite(time) ? time : undefined;
+}
+
 async function fetchJson(
   url: string,
   init: RequestInit,
@@ -117,8 +123,9 @@ async function fetchJson(
       return {
         ok: false,
         status: response.status,
+        retryAt: response.status === 429 ? retryAfterTime(response.headers?.get("retry-after")) : undefined,
         message: cleanHttpErrorMessage(body) || response.statusText || `HTTP ${response.status}`,
-        kind: response.status === 429 ? "rate_limited" : "http",
+        kind: "http",
       };
     }
     return { ok: true, data: await response.json() };
@@ -166,25 +173,25 @@ export async function fetchAnthropicQuotasWithToken(
       "not_applicable",
     );
   }
-  // Pi's built-in Anthropic transport always sends x-app and user-agent to
-  // identify itself as a Claude CLI client. Without these, requests land in
-  // the anonymous/browser rate-limit bucket, which is far more restrictive
-  // than the CLI bucket and causes spurious 429s under normal polling rates.
-  const ANTHROPIC_CLI_HEADERS = {
-    Authorization: `Bearer ${accessToken}`,
-    "anthropic-beta": "oauth-2025-04-20",
-    "Accept": "application/json, text/plain, */*",
-    "Content-Type": "application/json",
-    "x-app": "cli",
-    "user-agent": `claude-cli/${CLAUDE_CLI_VERSION}`,
-  };
-
   const result = await fetchJson(
     "https://api.anthropic.com/api/oauth/usage",
-    { headers: ANTHROPIC_CLI_HEADERS },
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "anthropic-beta": "oauth-2025-04-20",
+        Accept: "application/json",
+      },
+    },
     signal,
   );
-  if (!result.ok) return failure(result.message, result.kind);
+  if (!result.ok) {
+    return { success: false, error: {
+      message: result.message,
+      kind: result.status === 429 ? "rate_limited" : result.kind,
+      status: result.status,
+      retryAt: result.retryAt,
+    } };
+  }
   return success("anthropic", parseAnthropicUsage(result.data));
 }
 
@@ -337,12 +344,16 @@ export async function fetchGitHubCopilotQuotasWithToken(
   return failure(directUsage.message, directUsage.kind);
 }
 
+export async function anthropicQuotaToken(authStorage: AuthStorage): Promise<string | undefined> {
+  return process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
+    || providerAccessToken(authStorage, "anthropic");
+}
+
 export async function fetchAnthropicQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  const accessToken = process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
-    || await providerAccessToken(authStorage, "anthropic");
+  const accessToken = await anthropicQuotaToken(authStorage);
   return fetchAnthropicQuotasWithToken(accessToken, signal);
 }
 
