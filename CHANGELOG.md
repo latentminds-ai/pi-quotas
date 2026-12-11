@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-12-11
+
+### Fixed
+- Anthropic quota commands display weekly model windows from `limits` and `model_scoped`, including models such as Fable. Older response formats still work. Thanks to @christianeddy and @balcsida (#43).
+- OpenCode Go skips windows with missing percentages, preserves genuine zero usage, and omits unavailable reset times from quota displays and warnings.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

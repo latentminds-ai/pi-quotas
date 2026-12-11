@@ -86,9 +86,16 @@ describe("parseOpenCodeGoApiUsage", () => {
     expect(parsed?.weekly).toMatchObject({ usagePercent: 0, percentRemaining: 100 });
   });
 
+  it.each([null, undefined, " ", false, [], "NaN"].map(percent => ({ percent })))("skips an unknown percentage (%j)", ({ percent }) => {
+    const parsed = parseOpenCodeGoApiUsage({ usage: { rolling: { percent }, weekly: { percent: 0 } } }, NOW);
+    expect(parsed?.rolling).toBeUndefined();
+    expect(parsed?.weekly?.usagePercent).toBe(0);
+  });
+
   it("tolerates a window without resetsAt", () => {
     const parsed = parseOpenCodeGoApiUsage({ usage: { rolling: { percent: 3 } } }, NOW);
     expect(parsed?.rolling).toMatchObject({ usagePercent: 3, resetInSec: 0 });
+    expect(parseOpenCodeGoUsage(parsed!)[0].resetsAt.getTime()).toBe(0);
   });
 
   it("escalates a rate-limited window to critical severity end to end", () => {

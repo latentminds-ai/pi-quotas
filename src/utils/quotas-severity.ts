@@ -38,7 +38,7 @@ export function safePercent(used: number, limit: number): number {
 
 export function getPacePercent(window: QuotaWindow): number | null {
   const totalMs = window.windowSeconds * 1000;
-  if (totalMs <= 0) return null;
+  if (totalMs <= 0 || !(window.resetsAt.getTime() > 0)) return null;
   const remainingMs = window.resetsAt.getTime() - Date.now();
   const elapsedMs = totalMs - remainingMs;
   return Math.max(0, Math.min(100, (elapsedMs / totalMs) * 100));

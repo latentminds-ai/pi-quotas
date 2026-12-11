@@ -61,18 +61,10 @@ export function formatStatus(ctx: Pick<ExtensionContext, "ui">, windows: WindowS
     .join(" ");
 }
 
-const ANTHROPIC_SUBSCRIPTION_WINDOW_LABELS = new Set([
-  "5h",
-  "7d",
-  "7d Sonnet",
-  "7d Opus",
-  "7d Opus (legacy)",
-]);
-
 function shouldShowInStatus(window: QuotaWindow): boolean {
   return !(
     window.provider === "anthropic" &&
-    ANTHROPIC_SUBSCRIPTION_WINDOW_LABELS.has(window.label)
+    (window.label === "5h" || window.label === "7d" || window.label.startsWith("7d "))
   );
 }
 

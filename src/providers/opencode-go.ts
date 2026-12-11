@@ -1,3 +1,5 @@
+import { parseUsagePercent } from "./usage-percent.js";
+
 /**
  * OpenCode Go client.
  *
@@ -23,7 +25,7 @@ export interface OpenCodeGoWindow {
   usagePercent: number;
   resetInSec: number;
   percentRemaining: number;
-  resetTimeIso: string;
+  resetTimeIso?: string;
   /** True when the API reports the window as rate-limited rather than "ok". */
   limited?: boolean;
 }
@@ -61,8 +63,8 @@ interface ApiPayload {
 }
 
 function normalizeWindow(window: ApiWindow, now: number): OpenCodeGoWindow | null {
-  const usagePercent = Number(window.percent);
-  if (!Number.isFinite(usagePercent)) return null;
+  const usagePercent = parseUsagePercent(window.percent);
+  if (usagePercent === undefined) return null;
 
   const resetsAtMs = typeof window.resetsAt === "string" ? Date.parse(window.resetsAt) : Number.NaN;
   const resetInSec = Number.isFinite(resetsAtMs)
@@ -78,7 +80,7 @@ function normalizeWindow(window: ApiWindow, now: number): OpenCodeGoWindow | nul
     percentRemaining: 100 - clampedPercent,
     resetTimeIso: Number.isFinite(resetsAtMs)
       ? new Date(resetsAtMs).toISOString()
-      : new Date(now + resetInSec * 1000).toISOString(),
+      : undefined,
     ...(limited ? { limited: true } : {}),
   };
 }

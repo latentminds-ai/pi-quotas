@@ -93,7 +93,8 @@ export default async function (pi: ExtensionAPI) {
     const lines = toNotify.map(({ window, assessment }) => {
       const projected = Math.round(assessment.projectedPercent);
       const used = Math.round(window.usedPercent);
-      return `- ${window.label}: ${used}% used, projected ${projected}% (${assessment.severity}), resets in ${formatTimeRemaining(window.resetsAt)}`;
+      const reset = window.resetsAt.getTime() > 0 ? `, resets in ${formatTimeRemaining(window.resetsAt)}` : "";
+      return `- ${window.label}: ${used}% used, projected ${projected}% (${assessment.severity})${reset}`;
     });
 
     const level = toNotify.some(

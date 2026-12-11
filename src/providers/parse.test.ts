@@ -63,7 +63,71 @@ describe("parseAnthropicUsage", () => {
     });
   });
 
-  it("includes per-model 7d windows when present", () => {
+  it("names per-model 7d windows from limits[] so unlisted models still show", () => {
+    const windows = parseAnthropicUsage({
+      five_hour: { utilization: 7, resets_at: "2026-04-22T09:00:00Z" },
+      seven_day: { utilization: 10, resets_at: "2026-04-25T08:30:00Z" },
+      limits: [
+        { kind: "session", percent: 7, resets_at: "2026-04-22T09:00:00Z" },
+        { kind: "weekly_all", percent: 10, resets_at: "2026-04-25T08:30:00Z" },
+        {
+          kind: "weekly_scoped",
+          percent: 15,
+          resets_at: "2026-04-25T08:30:00Z",
+          scope: { model: { id: null, display_name: "Fable" } },
+        },
+      ],
+    });
+
+    const scoped = windows.find((w) => w.label === "7d Fable");
+    expect(scoped).toMatchObject({
+      provider: "anthropic",
+      usedPercent: 15,
+      windowSeconds: 7 * 24 * 60 * 60,
+    });
+  });
+
+  it("ignores scoped limits without a display name", () => {
+    const windows = parseAnthropicUsage({
+      five_hour: { utilization: 7, resets_at: "2026-04-22T09:00:00Z" },
+      limits: [
+        { kind: "weekly_scoped", percent: 15, resets_at: "2026-04-25T08:30:00Z" },
+      ],
+    });
+
+    expect(windows.filter((w) => w.label.startsWith("7d "))).toHaveLength(0);
+  });
+
+  it("reads model_scoped when a reply omits limits", () => {
+    const resets_at = "2026-10-28T06:00:00.266765+00:00";
+    const windows = parseAnthropicUsage({
+      model_scoped: [{ display_name: "Fable", utilization: 99, resets_at }],
+    });
+    expect(windows).toHaveLength(1);
+    expect(windows[0]).toMatchObject({ label: "7d Fable", usedPercent: 99, resetsAt: new Date(resets_at) });
+  });
+
+  it("prefers limits for shared models and retains other model_scoped entries", () => {
+    const windows = parseAnthropicUsage({
+      limits: [{ kind: "weekly_scoped", percent: 0, scope: { model: { display_name: "Fable" } } }],
+      model_scoped: [
+        { display_name: "Fable", utilization: 99 },
+        { display_name: "Sonnet", utilization: 12 },
+      ],
+    });
+    expect(windows.map(w => [w.label, w.usedPercent])).toEqual([["7d Fable", 0], ["7d Sonnet", 12]]);
+  });
+
+  it("falls back to legacy keys when newer entries are malformed", () => {
+    const windows = parseAnthropicUsage({
+      limits: [{ kind: "weekly_scoped", percent: "invalid", scope: { model: { display_name: "Fable" } } }],
+      model_scoped: [{ display_name: " ", utilization: 70 }],
+      seven_day_sonnet: { utilization: 9 },
+    });
+    expect(windows.map(w => w.label)).toEqual(["7d Sonnet"]);
+  });
+
+  it("falls back to the top-level model keys when limits[] is absent", () => {
     const windows = parseAnthropicUsage({
       five_hour: { utilization: 9, resets_at: "2026-04-22T09:00:00Z" },
       seven_day: { utilization: 31, resets_at: "2026-04-23T23:00:00Z" },
