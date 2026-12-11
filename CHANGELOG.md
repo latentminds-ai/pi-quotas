@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- MiniMax Global users can check five-hour and weekly coding quotas with `/minimax:quotas`, in the footer, and through quota warnings. Thanks to @guilty-p01nt3r (#47).
 - Cursor quota monitoring shows billing-cycle plan usage, model-group percentages, and on-demand spending with a Cursor SDK API key. Thanks to @guilty-p01nt3r (#46).
 
 ### Fixed

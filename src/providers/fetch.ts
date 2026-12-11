@@ -10,6 +10,7 @@ import {
   parseCursorUsage,
   parseGitHubCopilotUsage,
   parseKimiCodingUsage,
+  parseMinimaxGlobalUsage,
   parseOllamaCloudUsage,
   parseOpenRouterUsage,
   parseSyntheticUsage,
@@ -679,6 +680,49 @@ export async function fetchCursorQuotas(
   return fetchCursorQuotasWithToken(apiKey, signal);
 }
 
+export async function fetchMinimaxGlobalQuotasWithToken(
+  apiKey: string | undefined,
+  signal?: AbortSignal,
+): Promise<QuotasResult> {
+  if (!apiKey) {
+    return failure(
+      "No MiniMax Coding Plan key found (set MINIMAX_CODING_API_KEY)",
+      "config",
+    );
+  }
+
+  const init = {
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+  };
+  let result = await fetchJson("https://www.minimax.io/v1/token_plan/remains", init, signal);
+  if (!result.ok && (result.status === 404 || result.status === 405)) {
+    // MiniMax's Global CLI serves the same endpoint on the API host.
+    result = await fetchJson("https://api.minimax.io/v1/token_plan/remains", init, signal);
+  }
+  if (!result.ok) return failure(result.message, result.kind);
+
+  const base = result.data?.data?.base_resp ?? result.data?.base_resp;
+  if (Number(base?.status_code ?? 0) !== 0) {
+    return failure(base.status_msg || "MiniMax rejected the quota request", "http");
+  }
+  if (!Array.isArray(result.data?.data?.model_remains ?? result.data?.model_remains)) {
+    return failure("MiniMax response is missing model_remains", "http");
+  }
+  return success("minimax-global", parseMinimaxGlobalUsage(result.data));
+}
+
+export async function fetchMinimaxGlobalQuotas(
+  authStorage: AuthStorage,
+  signal?: AbortSignal,
+): Promise<QuotasResult> {
+  const apiKey =
+    (await providerAccessToken(authStorage, "minimax-global")) ??
+    process.env.MINIMAX_CODING_API_KEY ??
+    (await providerAccessToken(authStorage, "minimax")) ??
+    process.env.MINIMAX_API_KEY;
+  return fetchMinimaxGlobalQuotasWithToken(apiKey, signal);
+}
+
 export const PROVIDER_FETCHERS = {
   anthropic: fetchAnthropicQuotas,
   "openai-codex": fetchCodexQuotas,
@@ -691,4 +735,5 @@ export const PROVIDER_FETCHERS = {
   "kimi-coding": fetchKimiCodingQuotas,
   "ollama-cloud": fetchOllamaCloudQuotas,
   cursor: fetchCursorQuotas,
+  "minimax-global": fetchMinimaxGlobalQuotas,
 } as const;

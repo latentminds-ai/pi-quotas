@@ -983,3 +983,76 @@ export function parseCursorUsage(data: any): QuotaWindow[] {
 
   return windows;
 }
+
+// MiniMax's raw usage_count is a remaining count on legacy plans. Newer
+// responses may report a consumed count there. Match it to the authoritative
+// percentage when available, as MiniMax's CLI does in src/utils/quota.ts.
+function minimaxUsage(entry: Record<string, unknown>, prefix: string) {
+  const rawPercent = entry[`${prefix}_remaining_percent`];
+  const remainingPercent = parseUsageNumber(rawPercent);
+  const total = entry[`${prefix}_total_count`];
+  const count = entry[`${prefix}_usage_count`];
+  if (rawPercent !== undefined && remainingPercent === undefined) return undefined;
+
+  if (typeof total === "number" && Number.isFinite(total) && total > 0 &&
+      typeof count === "number" && count >= 0 && count <= total) {
+    const countPercent = (count / total) * 100;
+    if (remainingPercent === undefined) {
+      return { usedPercent: 100 - countPercent, usedValue: total - count, limitValue: total };
+    }
+    const asRemaining = Math.abs(countPercent - remainingPercent);
+    const asUsed = Math.abs(100 - countPercent - remainingPercent);
+    if (Math.min(asRemaining, asUsed) <= 1) {
+      return {
+        usedPercent: Math.max(0, Math.min(100, 100 - remainingPercent)),
+        usedValue: asUsed < asRemaining ? count : total - count,
+        limitValue: total,
+      };
+    }
+  }
+  if (remainingPercent === undefined) return undefined;
+  const usedPercent = Math.max(0, Math.min(100, 100 - remainingPercent));
+  return { usedPercent, usedValue: usedPercent, limitValue: 100 };
+}
+
+function minimaxWindow(entries: Record<string, unknown>[], weekly: boolean): QuotaWindow | undefined {
+  const prefix = weekly ? "current_weekly" : "current_interval";
+  let window: QuotaWindow | undefined;
+  for (const entry of entries) {
+    if (entry[`${prefix}_status`] === 3) continue; // Unlimited or outside the plan.
+    const usage = minimaxUsage(entry, prefix);
+    if (!usage || (window && window.usedPercent >= usage.usedPercent)) continue;
+
+    const start = parseDateish(entry[weekly ? "weekly_start_time" : "start_time"]).getTime();
+    const end = parseDateish(entry[weekly ? "weekly_end_time" : "end_time"]).getTime();
+    const remainsMs = entry[weekly ? "weekly_remains_time" : "remains_time"];
+    const fallbackReset = typeof remainsMs === "number" && Number.isFinite(remainsMs) && remainsMs > 0
+      ? Date.now() + remainsMs : 0;
+    const defaultSeconds = weekly ? 7 * 24 * 3600 : 5 * 3600;
+
+    window = {
+      provider: "minimax-global",
+      label: weekly ? "Weekly" : "5h",
+      ...usage,
+      resetsAt: new Date(end > 0 ? end : fallbackReset),
+      windowSeconds: start > 0 && end > start ? Math.round((end - start) / 1000) : defaultSeconds,
+      showPace: false,
+      limited: usage.usedPercent >= 100,
+      nextLabel: "Resets",
+    };
+  }
+  return window;
+}
+
+/** MiniMax Global Coding Plan rolling and weekly allowances. */
+export function parseMinimaxGlobalUsage(data: any): QuotaWindow[] {
+  const entries = data?.data?.model_remains ?? data?.model_remains;
+  if (!Array.isArray(entries)) return [];
+  // The general bucket is shared with coding. Older plans name the M-series
+  // explicitly, sometimes with a literal wildcard (MiniMax-M*).
+  const coding = entries.filter((entry) => typeof entry?.model_name === "string" &&
+    /^(?:general|minimax-m(?:\*|\d+(?:\.\d+)*(?:-(?:highspeed|flash|lightning))?))$/i.test(entry.model_name));
+  return [minimaxWindow(coding, false), minimaxWindow(coding, true)].filter(
+    (window): window is QuotaWindow => window !== undefined,
+  );
+}

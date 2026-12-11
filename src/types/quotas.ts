@@ -9,7 +9,8 @@ export type SupportedQuotaProvider =
   | "opencode-go"
   | "kimi-coding"
   | "ollama-cloud"
-  | "cursor";
+  | "cursor"
+  | "minimax-global";
 
 export type QuotasErrorKind =
   | "cancelled"
