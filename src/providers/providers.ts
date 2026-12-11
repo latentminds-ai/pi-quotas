@@ -1,3 +1,5 @@
+import type { OpenCodeGoWindow } from "./opencode-go.js";
+import { parseUsagePercent } from "./usage-percent.js";
 import type { QuotaWindow } from "../types/quotas.js";
 import { safePercent } from "../utils/quotas-severity.js";
 
@@ -50,55 +52,47 @@ export function parseAnthropicUsage(data: any): QuotaWindow[] {
     });
   }
 
-  // Per-model 7d windows. `limits[]` carries the display name the account was
-  // served, so a model the top-level keys below never heard of still shows up;
-  // those keys stay as the fallback for responses that predate `limits[]`.
-  const scoped = Array.isArray(data?.limits)
-    ? data.limits.filter(
-      (limit: any) =>
-        limit?.kind === "weekly_scoped" &&
-          limit?.percent != null &&
-          typeof limit?.scope?.model?.display_name === "string",
-    )
-    : [];
+  const scopedWindows = new Map<string, QuotaWindow>();
+  function addScopedWindow(name: unknown, percent: unknown, resetsAt: unknown): void {
+    const model = typeof name === "string" ? name.trim() : "";
+    const used = parseUsagePercent(percent);
+    if (!model || used === undefined || scopedWindows.has(model)) return;
+    scopedWindows.set(model, {
+      provider: "anthropic",
+      label: `7d ${model}`,
+      usedPercent: used,
+      resetsAt: parseDateish(resetsAt),
+      windowSeconds: 7 * 24 * 60 * 60,
+      usedValue: used,
+      limitValue: 100,
+      showPace: false,
+      nextLabel: "Resets",
+    });
+  }
 
-  if (scoped.length > 0) {
-    for (const limit of scoped) {
-      windows.push({
-        provider: "anthropic",
-        label: `7d ${limit.scope.model.display_name}`,
-        usedPercent: Number(limit.percent),
-        resetsAt: parseDateish(limit.resets_at),
-        windowSeconds: 7 * 24 * 60 * 60,
-        usedValue: Number(limit.percent),
-        limitValue: 100,
-        showPace: false,
-        nextLabel: "Resets",
-      });
-    }
-  } else {
-    const modelWindows: Array<[string, string]> = [
-      ["seven_day_sonnet", "7d Sonnet"],
-      ["seven_day_omelette", "7d Opus"],
-      ["seven_day_opus", "7d Opus (legacy)"],
-    ];
-    for (const [key, label] of modelWindows) {
-      const entry = data?.[key];
-      if (entry && typeof entry === "object" && entry.utilization != null) {
-        windows.push({
-          provider: "anthropic",
-          label,
-          usedPercent: Number(entry.utilization),
-          resetsAt: parseDateish(entry.resets_at),
-          windowSeconds: 7 * 24 * 60 * 60,
-          usedValue: Number(entry.utilization),
-          limitValue: 100,
-          showPace: false,
-          nextLabel: "Resets",
-        });
+  if (Array.isArray(data?.limits)) {
+    for (const limit of data.limits) {
+      if (limit?.kind === "weekly_scoped") {
+        addScopedWindow(limit.scope?.model?.display_name, limit.percent, limit.resets_at);
       }
     }
   }
+  if (Array.isArray(data?.model_scoped)) {
+    for (const model of data.model_scoped) {
+      addScopedWindow(model?.display_name, model?.utilization, model?.resets_at);
+    }
+  }
+  if (!scopedWindows.size) {
+    for (const [key, name] of [
+      ["seven_day_sonnet", "Sonnet"],
+      ["seven_day_omelette", "Opus"],
+      ["seven_day_opus", "Opus (legacy)"],
+    ]) {
+      const entry = data?.[key];
+      addScopedWindow(name, entry?.utilization, entry?.resets_at);
+    }
+  }
+  windows.push(...scopedWindows.values());
 
   // Extra usage (overage budget)
   const extra = data?.extra_usage;
@@ -535,27 +529,9 @@ export function parseSyntheticUsage(data: any): QuotaWindow[] {
 }
 
 export function parseOpenCodeGoUsage(data: {
-  rolling?: {
-    usagePercent: number;
-    resetInSec: number;
-    percentRemaining: number;
-    resetTimeIso: string;
-    limited?: boolean;
-  };
-  weekly?: {
-    usagePercent: number;
-    resetInSec: number;
-    percentRemaining: number;
-    resetTimeIso: string;
-    limited?: boolean;
-  };
-  monthly?: {
-    usagePercent: number;
-    resetInSec: number;
-    percentRemaining: number;
-    resetTimeIso: string;
-    limited?: boolean;
-  };
+  rolling?: OpenCodeGoWindow;
+  weekly?: OpenCodeGoWindow;
+  monthly?: OpenCodeGoWindow;
 }): QuotaWindow[] {
   const windows: QuotaWindow[] = [];
 
@@ -564,7 +540,7 @@ export function parseOpenCodeGoUsage(data: {
       provider: "opencode-go",
       label: "5h Rolling",
       usedPercent: data.rolling.usagePercent,
-      resetsAt: new Date(data.rolling.resetTimeIso),
+      resetsAt: parseDateish(data.rolling.resetTimeIso),
       windowSeconds: 5 * 60 * 60,
       usedValue: data.rolling.usagePercent,
       limitValue: 100,
@@ -579,7 +555,7 @@ export function parseOpenCodeGoUsage(data: {
       provider: "opencode-go",
       label: "Weekly",
       usedPercent: data.weekly.usagePercent,
-      resetsAt: new Date(data.weekly.resetTimeIso),
+      resetsAt: parseDateish(data.weekly.resetTimeIso),
       windowSeconds: 7 * 24 * 60 * 60,
       usedValue: data.weekly.usagePercent,
       limitValue: 100,
@@ -595,7 +571,7 @@ export function parseOpenCodeGoUsage(data: {
       provider: "opencode-go",
       label: "Monthly",
       usedPercent: data.monthly.usagePercent,
-      resetsAt: new Date(data.monthly.resetTimeIso),
+      resetsAt: parseDateish(data.monthly.resetTimeIso),
       windowSeconds: 30 * 24 * 60 * 60,
       usedValue: data.monthly.usagePercent,
       limitValue: 100,

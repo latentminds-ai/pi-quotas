@@ -200,7 +200,7 @@ describe("formatWindowStatus", () => {
       },
       {
         provider: "anthropic",
-        label: "7d Sonnet",
+        label: "7d Fable",
         usedPercent: 20,
         resetsAt: new Date("2026-05-06T07:47:37Z"),
         windowSeconds: 7 * 24 * 60 * 60,

@@ -2,10 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-11
 
 ### Fixed
-- **Anthropic per-model weekly windows went missing for unlisted models**: the parser matched three hardcoded response keys (`seven_day_sonnet`, `seven_day_omelette`, `seven_day_opus`), so an account served a model outside that list saw no scoped window at all — on a current subscription the weekly bucket for the active model is often the ceiling that binds first. Scoped windows are now read from `limits[]`, which carries the display name the server assigns, so new models appear without a code change. The old keys remain as a fallback for responses without `limits[]`.
+- Anthropic quota commands display weekly model windows from `limits` and `model_scoped`, including models such as Fable. Older response formats still work. Thanks to @christianeddy and @balcsida (#43).
+- OpenCode Go skips windows with missing percentages, preserves genuine zero usage, and omits unavailable reset times from quota displays and warnings.
 
 ## [0.6.0] - 2026-12-11
 
