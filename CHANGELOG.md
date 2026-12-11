@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Cursor quota monitoring shows billing-cycle plan usage, model-group percentages, and on-demand spending with a Cursor SDK API key. Thanks to @guilty-p01nt3r (#46).
+
 ### Fixed
 - Anthropic quota checks share in-flight requests per credential and honor HTTP 429 retry times on manual and background refresh. A transient failure can reuse that credential’s last snapshot for up to 15 minutes. Thanks to @jagaliano (#40).
 

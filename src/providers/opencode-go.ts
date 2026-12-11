@@ -1,4 +1,4 @@
-import { parseUsagePercent } from "./usage-percent.js";
+import { parseUsageNumber } from "./usage-number.js";
 
 /**
  * OpenCode Go client.
@@ -63,7 +63,7 @@ interface ApiPayload {
 }
 
 function normalizeWindow(window: ApiWindow, now: number): OpenCodeGoWindow | null {
-  const usagePercent = parseUsagePercent(window.percent);
+  const usagePercent = parseUsageNumber(window.percent);
   if (usagePercent === undefined) return null;
 
   const resetsAtMs = typeof window.resetsAt === "string" ? Date.parse(window.resetsAt) : Number.NaN;
