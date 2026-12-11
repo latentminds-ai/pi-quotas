@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Cursor quota monitoring shows billing-cycle plan usage, model-group percentages, and on-demand spending with a Cursor SDK API key. Thanks to @guilty-p01nt3r (#46).
+
 ### Changed
 - The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).
 
