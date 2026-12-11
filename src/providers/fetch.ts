@@ -66,6 +66,7 @@ type FetchJsonResult =
   | {
       ok: false;
       status?: number;
+      retryAt?: number;
       message: string;
       kind: "timeout" | "cancelled" | "http" | "network";
     };
@@ -98,6 +99,15 @@ function cleanHttpErrorMessage(body: string): string {
   return trimmed;
 }
 
+function retryAfterTime(header: string | null | undefined): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  const time = /^\d+$/.test(value)
+    ? Date.now() + Number(value) * 1000
+    : Date.parse(/^[A-Za-z]{3,9}[, ]/.test(value) ? value : "");
+  return Number.isFinite(time) ? time : undefined;
+}
+
 async function fetchJson(
   url: string,
   init: RequestInit,
@@ -114,6 +124,7 @@ async function fetchJson(
       return {
         ok: false,
         status: response.status,
+        retryAt: response.status === 429 ? retryAfterTime(response.headers?.get("retry-after")) : undefined,
         message: cleanHttpErrorMessage(body) || response.statusText || `HTTP ${response.status}`,
         kind: "http",
       };
@@ -174,7 +185,14 @@ export async function fetchAnthropicQuotasWithToken(
     },
     signal,
   );
-  if (!result.ok) return failure(result.message, result.kind);
+  if (!result.ok) {
+    return { success: false, error: {
+      message: result.message,
+      kind: result.status === 429 ? "rate_limited" : result.kind,
+      status: result.status,
+      retryAt: result.retryAt,
+    } };
+  }
   return success("anthropic", parseAnthropicUsage(result.data));
 }
 
@@ -327,12 +345,16 @@ export async function fetchGitHubCopilotQuotasWithToken(
   return failure(directUsage.message, directUsage.kind);
 }
 
+export async function anthropicQuotaToken(authStorage: AuthStorage): Promise<string | undefined> {
+  return process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
+    || providerAccessToken(authStorage, "anthropic");
+}
+
 export async function fetchAnthropicQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  const accessToken = process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
-    || await providerAccessToken(authStorage, "anthropic");
+  const accessToken = await anthropicQuotaToken(authStorage);
   return fetchAnthropicQuotasWithToken(accessToken, signal);
 }
 
