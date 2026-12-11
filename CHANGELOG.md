@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).
+
 ## [0.6.1] - 2026-12-11
 
 ### Fixed

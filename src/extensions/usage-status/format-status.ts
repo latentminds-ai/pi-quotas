@@ -59,9 +59,9 @@ function hasRealCounts(w: WindowStatus): boolean {
  * Format a single window for the footer status bar.
  *
  * - Colors both the label and value based on severity
- * - Uses used/limit for real counts (e.g. "7/300")
+ * - Uses remaining/limit for real counts (e.g. "293/300")
  * - Uses "$X/$Y" for currency windows
- * - Uses "N% left" for percentage-only windows
+ * - Shows the remaining percentage for percentage-only windows
  * - Uses "REACHED" / "OK" for spend cap
  */
 export function formatWindowStatus(theme: ThemeLike, w: WindowStatus): string {
@@ -99,7 +99,7 @@ export function formatWindowStatus(theme: ThemeLike, w: WindowStatus): string {
     valueText = theme.fg(color, `${remaining}/${w.limitValue}`);
   } else {
     const remaining = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
-    valueText = theme.fg(color, `${remaining}% left`);
+    valueText = theme.fg(color, `${remaining}%`);
   }
 
   const limitTag = w.limited ? theme.fg("error", " !") : "";

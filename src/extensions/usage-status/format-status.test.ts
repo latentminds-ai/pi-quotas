@@ -43,7 +43,7 @@ describe("formatWindowStatus", () => {
       limitValue: 100,
     };
     const result = formatWindowStatus(theme, w);
-    expect(result).toContain("91% left");
+    expect(result).toBe("[dim]5h:[/dim][success]91%[/success]");
     expect(result).toContain("[success]");
   });
 
@@ -91,7 +91,7 @@ describe("formatWindowStatus", () => {
     const result = formatWindowStatus(theme, w);
     // label should be colored with error (high maps to error)
     expect(result).toContain("[error]7d:");
-    expect(result).toContain("15% left");
+    expect(result).toContain("15%");
   });
 
   it("keeps label dim when severity is none", () => {
@@ -133,9 +133,41 @@ describe("formatWindowStatus", () => {
 
       const result = formatStatus({ ui: { theme } } as any, [status]);
 
-      expect(result).toContain("(↺in 2h 19m)");
-      expect(result).not.toContain("(↺in 3h)");
+      expect(result).toContain("(2h 19m)");
+      expect(result).not.toContain("(3h)");
     }
+  });
+
+  it("separates windows and hides the reset countdown for unused quota", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-06T05:00:00Z"));
+    const unused: WindowStatus = {
+      label: "5h", usedPercent: 0, severity: "none",
+      resetsAt: "2026-05-06T07:00:00Z", limited: false,
+    };
+    const plain = { ui: { theme: { fg: (_color: string, text: string) => text } } };
+    const footer = formatStatus(plain as any, [unused, { ...unused, label: "7d", usedPercent: 9 }]);
+    expect(footer).toBe("5h:100% · 7d:91% (2h)");
+  });
+
+  it("preserves reset display for tracking-only windows with usedValue", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-06T05:28:37Z"));
+
+    const status = toWindowStatus({
+      provider: "openrouter",
+      label: "Daily",
+      usedPercent: 0,
+      resetsAt: new Date("2026-05-06T07:47:37Z"),
+      windowSeconds: 24 * 60 * 60,
+      usedValue: 12.5,
+      limitValue: 0,
+      isCurrency: true,
+    });
+
+    const result = formatStatus({ ui: { theme } } as any, [status]);
+    expect(result).toContain("$12.50 used");
+    expect(result).toContain("(2h 19m)");
   });
 
   it("omits footer reset tags for windows without a real reset time", () => {
@@ -242,7 +274,7 @@ describe("formatWindowStatus", () => {
       ],
     );
 
-    expect(result).toContain("(↺now)");
-    expect(result).not.toContain("(↺in now)");
+    expect(result).toContain("(now)");
+    expect(result).not.toContain("(in now)");
   });
 });

@@ -47,7 +47,7 @@ function getContextProvider(ctx: ExtensionContext | undefined): string | undefin
 
 function formatFooterResetTime(resetsAt: string): string {
   const remaining = formatTimeRemaining(new Date(resetsAt));
-  return remaining === "now" ? "now" : `in ${remaining}`;
+  return `(${remaining})`;
 }
 
 export function formatStatus(ctx: Pick<ExtensionContext, "ui">, windows: WindowStatus[]): string {
@@ -55,10 +55,13 @@ export function formatStatus(ctx: Pick<ExtensionContext, "ui">, windows: WindowS
   return windows
     .map((w) => {
       const core = formatWindowStatus(theme, w);
-      const reset = w.resetsAt ? theme.fg("dim", ` (↺${formatFooterResetTime(w.resetsAt)})`) : "";
+      const hasUsage = w.usedPercent > 0 || (w.usedValue != null && w.usedValue > 0);
+      const reset = w.resetsAt && (hasUsage || w.severity !== "none")
+        ? theme.fg("dim", ` ${formatFooterResetTime(w.resetsAt)}`)
+        : "";
       return `${core}${reset}`;
     })
-    .join(" ");
+    .join(theme.fg("dim", " · "));
 }
 
 function shouldShowInStatus(window: QuotaWindow): boolean {
