@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseAnthropicUsage } from "./providers.js";
 import { parseCodexUsage } from "./providers.js";
+import { parseCursorUsage } from "./providers.js";
 import { parseGitHubCopilotUsage } from "./providers.js";
 import { parseKimiCodingUsage } from "./providers.js";
 import { parseMinimaxGlobalUsage } from "./providers.js";
@@ -117,6 +118,83 @@ describe("parseMinimaxGlobalUsage", () => {
     expect(windows).toHaveLength(2);
     expect(windows[0]).toMatchObject({ provider: "minimax-global", label: "5h", usedPercent: 90 });
     expect(windows[1]).toMatchObject({ provider: "minimax-global", label: "Weekly", usedPercent: 50 });
+  });
+});
+
+describe("parseCursorUsage", () => {
+  it.each([
+    {},
+    { limit: 5000 },
+    { limit: 0, totalSpend: 100 },
+    { totalPercentUsed: null, limit: 5000, remaining: "" },
+  ])("omits a plan without measurable usage (%j)", (planUsage) => {
+    expect(parseCursorUsage({ planUsage })).toEqual([]);
+  });
+
+  it("preserves explicit zero percentages and ignores missing model usage", () => {
+    expect(parseCursorUsage({
+      planUsage: { totalPercentUsed: 0, autoPercentUsed: "0", apiPercentUsed: null },
+    })).toMatchObject([
+      { label: "Plan", usedPercent: 0 },
+      { label: "Cursor Models", usedPercent: 0 },
+    ]);
+  });
+
+  it.each([{}, { planUsage: {} }])("keeps a zero-spend budget without a measurable plan", (plan) => {
+    expect(parseCursorUsage({
+      ...plan,
+      spendLimitUsage: { individualLimit: 5000, individualUsed: 0 },
+    })).toMatchObject([{ label: "On-demand", usedValue: 0, limitValue: 50, usedPercent: 0 }]);
+  });
+
+  it("omits a spending limit with no spend or remaining amount", () => {
+    expect(parseCursorUsage({ spendLimitUsage: { individualLimit: 5000 } })).toEqual([]);
+  });
+
+  it("uses pooled spending with a pooled limit", () => {
+    expect(parseCursorUsage({
+      spendLimitUsage: { pooledLimit: "10000", pooledUsed: 1250, individualUsed: 0 },
+    })).toMatchObject([{ label: "On-demand", usedValue: 12.5, limitValue: 100 }]);
+  });
+
+  it("derives plan usage from the remaining allowance when total spend includes bonuses", () => {
+    expect(parseCursorUsage({
+      planUsage: { limit: 5000, remaining: 4000, totalSpend: 2500 },
+    })).toMatchObject([{ label: "Plan", usedPercent: 20 }]);
+  });
+
+  it("reads protobuf JSON millisecond timestamps for the billing cycle", () => {
+    const [window] = parseCursorUsage({
+      billingCycleStart: "1769904000000",
+      billingCycleEnd: "1772323200000",
+      planUsage: { totalPercentUsed: 0 },
+    });
+    expect(window.resetsAt.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+    expect(window.windowSeconds).toBe(28 * 86400);
+  });
+
+  it("maps plan, model, and on-demand allowances", () => {
+    const windows = parseCursorUsage({
+      billingCycleStart: "2026-02-01T00:00:00Z",
+      billingCycleEnd: "2026-03-01T00:00:00Z",
+      planUsage: {
+        limit: 40000,
+        remaining: 32000,
+        totalPercentUsed: 20,
+        autoPercentUsed: 12.5,
+        apiPercentUsed: 7.5,
+      },
+      spendLimitUsage: { individualLimit: 5000, individualRemaining: 1000 },
+    });
+
+    expect(windows.map(({ label, usedPercent }) => ({ label, usedPercent }))).toEqual([
+      { label: "Plan", usedPercent: 20 },
+      { label: "Cursor Models", usedPercent: 12.5 },
+      { label: "Other Models", usedPercent: 7.5 },
+      { label: "On-demand", usedPercent: 80 },
+    ]);
+    expect(windows[0].resetsAt.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+    expect(windows[3]).toMatchObject({ isCurrency: true, usedValue: 40, limitValue: 50 });
   });
 });
 

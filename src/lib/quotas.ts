@@ -1,5 +1,6 @@
 import type { AuthStorage } from "@mariozechner/pi-coding-agent";
-import { PROVIDER_FETCHERS } from "../providers/fetch.js";
+import { createHash } from "node:crypto";
+import { anthropicQuotaToken, fetchAnthropicQuotasWithToken, PROVIDER_FETCHERS } from "../providers/fetch.js";
 import type { QuotasResult, SupportedQuotaProvider } from "../types/quotas.js";
 
 export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
@@ -14,6 +15,7 @@ export const SUPPORTED_PROVIDERS: SupportedQuotaProvider[] = [
   "kimi-coding",
   "ollama-cloud",
   "minimax-global",
+  "cursor",
 ];
 
 export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
@@ -28,6 +30,7 @@ export const PROVIDER_LABELS: Record<SupportedQuotaProvider, string> = {
   "kimi-coding": "Kimi Code",
   "ollama-cloud": "Ollama Cloud",
   "minimax-global": "MiniMax Global",
+  cursor: "Cursor",
 };
 
 const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
@@ -42,15 +45,19 @@ const PROVIDER_TTLS_MS: Record<SupportedQuotaProvider, number> = {
   "kimi-coding": 60_000,
   "ollama-cloud": 60_000,
   "minimax-global": 60_000,
+  cursor: 60_000,
 };
 
 type CacheEntry = {
   result?: QuotasResult;
-  fetchedAt?: number;
+  nextFetchAt: number;
+  snapshot?: { result: QuotasResult; expiresAt: number };
   inFlight?: Promise<QuotasResult>;
 };
 
+const ANTHROPIC_MAX_SNAPSHOT_AGE_MS = 15 * 60_000;
 const cache = new Map<SupportedQuotaProvider, CacheEntry>();
+let anthropicCache = new Map<string, CacheEntry>();
 
 /**
  * Convert an unexpected throw from a provider fetcher into a failure result.
@@ -101,6 +108,7 @@ export function resolveQuotaProvider(
 }
 
 export function clearQuotaCache(provider?: SupportedQuotaProvider): void {
+  if (!provider || provider === "anthropic") anthropicCache = new Map();
   if (provider) cache.delete(provider);
   else cache.clear();
 }
@@ -110,34 +118,70 @@ export async function fetchProviderQuotas(
   provider: SupportedQuotaProvider,
   options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<QuotasResult> {
-  const entry = cache.get(provider) ?? {};
-  const now = Date.now();
+  let entry: CacheEntry;
+  let fetchQuotas: () => Promise<QuotasResult>;
   const ttl = PROVIDER_TTLS_MS[provider];
-
-  if (
-    !options?.force &&
-    entry.result &&
-    entry.fetchedAt &&
-    now - entry.fetchedAt < ttl
-  ) {
-    return entry.result;
+  if (provider === "anthropic") {
+    const accounts = anthropicCache;
+    let token: string | undefined;
+    try {
+      token = await anthropicQuotaToken(authStorage);
+    } catch (error) {
+      return toFailureResult(provider, error);
+    }
+    if (!token) return fetchAnthropicQuotasWithToken(undefined);
+    const now = Date.now();
+    for (const [key, account] of accounts) {
+      if (!account.inFlight && account.nextFetchAt <= now && (account.snapshot?.expiresAt ?? 0) <= now) {
+        accounts.delete(key);
+      }
+    }
+    const key = createHash("sha256").update(token).digest("hex");
+    entry = accounts.get(key) ?? { nextFetchAt: 0 };
+    accounts.set(key, entry);
+    fetchQuotas = () => fetchAnthropicQuotasWithToken(token, options?.signal);
+  } else {
+    entry = cache.get(provider) ?? { nextFetchAt: 0 };
+    cache.set(provider, entry);
+    fetchQuotas = () => PROVIDER_FETCHERS[provider](authStorage, options?.signal);
   }
-  if (!options?.force && entry.inFlight) return entry.inFlight;
 
-  const promise = PROVIDER_FETCHERS[provider](authStorage, options?.signal)
+  function visibleResult(result: QuotasResult): QuotasResult {
+    if (!result.success && entry.snapshot && Date.now() < entry.snapshot.expiresAt) {
+      return entry.snapshot.result;
+    }
+    return result;
+  }
+
+  if (entry.inFlight) return entry.inFlight;
+  const limited = entry.result?.success === false && entry.result.error.kind === "rate_limited";
+  if (entry.result && Date.now() < entry.nextFetchAt && (limited || !options?.force)) {
+    return visibleResult(entry.result);
+  }
+
+  entry.inFlight = fetchQuotas()
     .catch((err: unknown) => toFailureResult(provider, err))
-    .then((result: QuotasResult) => {
-      cache.set(provider, { result, fetchedAt: Date.now() });
-      return result;
+    .then(result => {
+      const now = Date.now();
+      entry.result = result;
+      entry.nextFetchAt = now + ttl;
+      if (provider === "anthropic") {
+        if (result.success) {
+          entry.snapshot = { result, expiresAt: now + ANTHROPIC_MAX_SNAPSHOT_AGE_MS };
+        } else {
+          const { kind, retryAt, status } = result.error;
+          if (kind === "rate_limited") {
+            entry.nextFetchAt = retryAt ?? now + ttl;
+          } else if (kind !== "timeout" && kind !== "network" && !(status && status >= 500)) {
+            delete entry.snapshot;
+          }
+          if (kind === "cancelled") entry.nextFetchAt = now;
+        }
+      }
+      return visibleResult(result);
     })
-    .finally(() => {
-      const current = cache.get(provider) ?? {};
-      delete current.inFlight;
-      cache.set(provider, current);
-    });
-
-  cache.set(provider, { ...entry, inFlight: promise });
-  return promise;
+    .finally(() => { delete entry.inFlight; });
+  return entry.inFlight;
 }
 
 export async function fetchAllProviderQuotas(

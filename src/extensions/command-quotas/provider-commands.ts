@@ -76,5 +76,11 @@ export function getProviderCommandInfo(
         commandName: "minimax:quotas",
         title: "MiniMax Global Quotas",
       };
+    case "cursor":
+      return {
+        provider,
+        commandName: "cursor:quotas",
+        title: "Cursor Quotas",
+      };
   }
 }

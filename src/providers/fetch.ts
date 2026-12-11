@@ -7,6 +7,7 @@ import type { QuotasErrorKind, QuotasResult, SupportedQuotaProvider } from "../t
 import {
   parseAnthropicUsage,
   parseCodexUsage,
+  parseCursorUsage,
   parseGitHubCopilotUsage,
   parseKimiCodingUsage,
   parseMinimaxGlobalUsage,
@@ -66,6 +67,7 @@ type FetchJsonResult =
   | {
       ok: false;
       status?: number;
+      retryAt?: number;
       message: string;
       kind: "timeout" | "cancelled" | "http" | "network";
     };
@@ -98,6 +100,15 @@ function cleanHttpErrorMessage(body: string): string {
   return trimmed;
 }
 
+function retryAfterTime(header: string | null | undefined): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  const time = /^\d+$/.test(value)
+    ? Date.now() + Number(value) * 1000
+    : Date.parse(/^[A-Za-z]{3,9}[, ]/.test(value) ? value : "");
+  return Number.isFinite(time) ? time : undefined;
+}
+
 async function fetchJson(
   url: string,
   init: RequestInit,
@@ -114,6 +125,7 @@ async function fetchJson(
       return {
         ok: false,
         status: response.status,
+        retryAt: response.status === 429 ? retryAfterTime(response.headers?.get("retry-after")) : undefined,
         message: cleanHttpErrorMessage(body) || response.statusText || `HTTP ${response.status}`,
         kind: "http",
       };
@@ -174,7 +186,14 @@ export async function fetchAnthropicQuotasWithToken(
     },
     signal,
   );
-  if (!result.ok) return failure(result.message, result.kind);
+  if (!result.ok) {
+    return { success: false, error: {
+      message: result.message,
+      kind: result.status === 429 ? "rate_limited" : result.kind,
+      status: result.status,
+      retryAt: result.retryAt,
+    } };
+  }
   return success("anthropic", parseAnthropicUsage(result.data));
 }
 
@@ -327,12 +346,16 @@ export async function fetchGitHubCopilotQuotasWithToken(
   return failure(directUsage.message, directUsage.kind);
 }
 
+export async function anthropicQuotaToken(authStorage: AuthStorage): Promise<string | undefined> {
+  return process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
+    || providerAccessToken(authStorage, "anthropic");
+}
+
 export async function fetchAnthropicQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  const accessToken = process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
-    || await providerAccessToken(authStorage, "anthropic");
+  const accessToken = await anthropicQuotaToken(authStorage);
   return fetchAnthropicQuotasWithToken(accessToken, signal);
 }
 
@@ -583,6 +606,80 @@ export async function fetchXaiQuotas(
   );
 }
 
+const CURSOR_KEY_SETUP =
+  "Set CURSOR_API_KEY to a Cursor SDK API key, or install npm:pi-cursor-sdk and use /login → Use an API key → Cursor.";
+
+export async function fetchCursorQuotasWithToken(
+  apiKey: string | undefined,
+  signal?: AbortSignal,
+): Promise<QuotasResult> {
+  if (!apiKey) return failure(CURSOR_KEY_SETUP, "config");
+
+  // pi-cursor-sdk authenticates with a Cursor SDK API key. Exchange it using
+  // the same endpoint as @cursor/sdk before calling the dashboard RPC, which
+  // requires a short-lived access token rather than the original API key.
+  const exchange = await fetchJson(
+    "https://api2.cursor.sh/auth/exchange_user_api_key",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    },
+    signal,
+  );
+  if (!exchange.ok) {
+    if (exchange.status === 401) {
+      return failure(
+        "Cursor rejected the SDK API key. Update the key in pi-cursor-sdk with /login or check CURSOR_API_KEY.",
+        "config",
+      );
+    }
+    return failure(exchange.message, exchange.kind);
+  }
+
+  const accessToken = exchange.data?.accessToken;
+  if (typeof accessToken !== "string" || !accessToken) {
+    return failure("Cursor API key exchange returned no access token", "http");
+  }
+
+  const result = await fetchJson(
+    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      },
+      body: "{}",
+    },
+    signal,
+  );
+  if (!result.ok) return failure(result.message, result.kind);
+  if (result.data?.enabled === false) {
+    return failure("No active Cursor subscription", "not_applicable");
+  }
+  const windows = parseCursorUsage(result.data);
+  if (windows.length === 0) {
+    return failure("Cursor response contained no supported quota windows", "http");
+  }
+  return success("cursor", windows);
+}
+
+export async function fetchCursorQuotas(
+  authStorage: AuthStorage,
+  signal?: AbortSignal,
+): Promise<QuotasResult> {
+  const apiKey =
+    (await providerAccessToken(authStorage, "cursor")) ??
+    process.env.CURSOR_API_KEY;
+  return fetchCursorQuotasWithToken(apiKey, signal);
+}
+
 export async function fetchMinimaxGlobalQuotasWithToken(
   apiKey: string | undefined,
   signal?: AbortSignal,
@@ -637,5 +734,6 @@ export const PROVIDER_FETCHERS = {
   "opencode-go": fetchOpenCodeGoQuotas,
   "kimi-coding": fetchKimiCodingQuotas,
   "ollama-cloud": fetchOllamaCloudQuotas,
+  cursor: fetchCursorQuotas,
   "minimax-global": fetchMinimaxGlobalQuotas,
 } as const;

@@ -148,10 +148,11 @@ function createStatusRefresher() {
       if (requestGeneration !== generation || activeContext !== ctx) return;
 
       if (!result.success) {
+        lastStatus = undefined;
         // A "not applicable" result (e.g. a direct Anthropic API key with no
         // OAuth subscription usage) is expected, not a failure — show nothing
         // rather than a persistent "usage unavailable" warning.
-        if (result.error.kind === "not_applicable") {
+        if (result.error.kind === "not_applicable" || result.error.kind === "rate_limited") {
           setStatusSafely(ctx, undefined);
           return;
         }
@@ -179,8 +180,10 @@ function createStatusRefresher() {
 
   return {
     async refreshFor(ctx: ExtensionContext): Promise<void> {
+      const provider = resolveQuotaProvider(getContextProvider(ctx));
+      if (activeContext !== ctx || activeProvider !== provider) lastStatus = undefined;
       activeContext = ctx;
-      activeProvider = resolveQuotaProvider(getContextProvider(ctx));
+      activeProvider = provider;
       generation++;
       const requestGeneration = generation;
       if (!activeProvider) {
