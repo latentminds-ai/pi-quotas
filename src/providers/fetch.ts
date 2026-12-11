@@ -16,7 +16,10 @@ import {
   parseZaiUsage,
   parseOpenCodeGoUsage,
 } from "./providers.js";
-import { resolveOpenCodeGoConfigCached } from "./opencode-go-config.js";
+import {
+  resolveOpenCodeGoApiKeyFromEnv,
+  resolveOpenCodeGoApiKeyFromFilesCached,
+} from "./opencode-go-config.js";
 import { queryOpenCodeGoQuota } from "./opencode-go.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -215,10 +218,10 @@ function copilotHeaders(authHeader: string): Record<string, string> {
  * Try to get a token from `gh auth token` CLI as fallback when the Pi-stored
  * OAuth token is stale or the token exchange returns 401.
  */
-function ghCliToken(): string | undefined {
+function ghCliToken(domain: string): string | undefined {
   try {
     return (
-      execFileSync("gh", ["auth", "token"], {
+      execFileSync("gh", ["auth", "token", "--hostname", domain], {
         timeout: 5000,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -230,28 +233,28 @@ function ghCliToken(): string | undefined {
 }
 
 async function tryGitHubUserEndpoint(
+  domain: string,
   authHeader: string,
   signal?: AbortSignal,
 ): Promise<FetchJsonResult> {
   return fetchJson(
-    "https://api.github.com/copilot_internal/user",
+    `https://api.${domain}/copilot_internal/user`,
     { headers: copilotHeaders(authHeader) },
     signal,
   );
 }
 
-function githubOAuthToken(authStorage: AuthStorage): string | undefined {
-  // Pi's GitHub Copilot OAuth credential stores the GitHub OAuth token in
-  // `refresh`; `access` is a Copilot proxy token (tid=...;proxy-ep=...) that
-  // is valid for model calls but rejected by api.github.com quota endpoints.
-  const credential = authStorage.get("github-copilot") as any;
-  if (credential?.type !== "oauth") return undefined;
-  return typeof credential.refresh === "string" && credential.refresh.length > 0
-    ? credential.refresh
-    : undefined;
+// Pi stores the tenant hostname; older or manually configured credentials
+// can include the scheme and trailing slash.
+function copilotDomain(enterpriseUrl: unknown): string | undefined {
+  if (enterpriseUrl === undefined) return "github.com";
+  if (typeof enterpriseUrl !== "string") return undefined;
+  return /^(?:https:\/\/)?(github\.com|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com)\/?$/i
+    .exec(enterpriseUrl.trim())?.[1].toLowerCase();
 }
 
 async function fetchGitHubCopilotQuotasWithGitHubToken(
+  domain: string,
   githubToken: string | undefined,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
@@ -259,6 +262,7 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
     return failure("No GitHub Copilot OAuth token found", "config");
 
   const bearerUsage = await tryGitHubUserEndpoint(
+    domain,
     `Bearer ${githubToken}`,
     signal,
   );
@@ -266,6 +270,7 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
     return success("github-copilot", parseGitHubCopilotUsage(bearerUsage.data));
 
   const tokenUsage = await tryGitHubUserEndpoint(
+    domain,
     `token ${githubToken}`,
     signal,
   );
@@ -278,19 +283,21 @@ async function fetchGitHubCopilotQuotasWithGitHubToken(
 export async function fetchGitHubCopilotQuotasWithToken(
   accessToken: string | undefined,
   signal?: AbortSignal,
+  domain = "github.com",
 ): Promise<QuotasResult> {
   if (!accessToken)
     return failure("No GitHub Copilot OAuth token found", "config");
 
   // 1) Try Copilot token exchange with stored Pi token
   const exchange = await fetchJson(
-    "https://api.github.com/copilot_internal/v2/token",
+    `https://api.${domain}/copilot_internal/v2/token`,
     { headers: copilotHeaders(`Bearer ${accessToken}`) },
     signal,
   );
 
   if (exchange.ok && exchange.data?.token) {
     const usage = await tryGitHubUserEndpoint(
+      domain,
       `Bearer ${exchange.data.token}`,
       signal,
     );
@@ -300,6 +307,7 @@ export async function fetchGitHubCopilotQuotasWithToken(
 
   // 2) Try stored token directly
   const directUsage = await tryGitHubUserEndpoint(
+    domain,
     `token ${accessToken}`,
     signal,
   );
@@ -307,9 +315,9 @@ export async function fetchGitHubCopilotQuotasWithToken(
     return success("github-copilot", parseGitHubCopilotUsage(directUsage.data));
 
   // 3) Fallback: gh CLI token
-  const cliToken = ghCliToken();
+  const cliToken = ghCliToken(domain);
   if (cliToken && cliToken !== accessToken) {
-    const cliUsage = await tryGitHubUserEndpoint(`token ${cliToken}`, signal);
+    const cliUsage = await tryGitHubUserEndpoint(domain, `token ${cliToken}`, signal);
     if (cliUsage.ok)
       return success("github-copilot", parseGitHubCopilotUsage(cliUsage.data));
     return failure(cliUsage.message, cliUsage.kind);
@@ -322,10 +330,9 @@ export async function fetchAnthropicQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  return fetchAnthropicQuotasWithToken(
-    await providerAccessToken(authStorage, "anthropic"),
-    signal,
-  );
+  const accessToken = process.env.PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN?.trim()
+    || await providerAccessToken(authStorage, "anthropic");
+  return fetchAnthropicQuotasWithToken(accessToken, signal);
 }
 
 export async function fetchCodexQuotas(
@@ -343,8 +350,15 @@ export async function fetchGitHubCopilotQuotas(
   authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
+  const credential = authStorage.get("github-copilot");
+  const oauth = credential?.type === "oauth" ? credential : undefined;
+  const domain = copilotDomain(oauth?.enterpriseUrl);
+  if (!domain) return failure("Invalid GitHub Copilot enterpriseUrl (expected a GHE.com tenant)", "config");
+
+  // Pi stores the GitHub OAuth token in refresh and the Copilot proxy token in access.
   const oauthResult = await fetchGitHubCopilotQuotasWithGitHubToken(
-    githubOAuthToken(authStorage),
+    domain,
+    oauth?.refresh,
     signal,
   );
   if (
@@ -358,6 +372,7 @@ export async function fetchGitHubCopilotQuotas(
   return fetchGitHubCopilotQuotasWithToken(
     await providerAccessToken(authStorage, "github-copilot"),
     signal,
+    domain,
   );
 }
 
@@ -417,32 +432,35 @@ export async function fetchSyntheticQuotas(
 }
 
 export async function fetchOpenCodeGoQuotas(
-  _authStorage: AuthStorage,
+  authStorage: AuthStorage,
   signal?: AbortSignal,
 ): Promise<QuotasResult> {
-  const configResult = await resolveOpenCodeGoConfigCached();
-  if (configResult.state === "none") {
+  // Prefer the key stored via `pi /login opencode-go` (auth.json), then the
+  // OPENCODE_GO_API_KEY env var, then a config file / OpenCode CLI auth.json.
+  let apiKey = await providerAccessToken(authStorage, "opencode-go");
+  if (!apiKey) apiKey = resolveOpenCodeGoApiKeyFromEnv()?.apiKey;
+
+  if (!apiKey) {
+    const fileResult = await resolveOpenCodeGoApiKeyFromFilesCached();
+    if (fileResult.state === "invalid") {
+      return failure(
+        `OpenCode Go config invalid (${fileResult.source}): ${fileResult.error}`,
+        "config",
+      );
+    }
+    if (fileResult.state === "configured") apiKey = fileResult.apiKey;
+  }
+
+  if (!apiKey) {
     return failure(
-      "No OpenCode Go config. Set OPENCODE_GO_WORKSPACE_ID +" +
-        " OPENCODE_GO_AUTH_COOKIE, or create" +
+      "No OpenCode Go API key found. Run `pi /login opencode-go`," +
+        " set OPENCODE_GO_API_KEY, or add an \"apiKey\" field to" +
         " ~/.config/opencode/opencode-quota/opencode-go.json",
       "config",
     );
   }
-  if (configResult.state === "incomplete") {
-    return failure(
-      `OpenCode Go config incomplete: missing ${configResult.missing}`,
-      "config",
-    );
-  }
-  if (configResult.state === "invalid") {
-    return failure(
-      `OpenCode Go config invalid: ${configResult.error}`,
-      "config",
-    );
-  }
 
-  const result = await queryOpenCodeGoQuota(configResult.config, signal);
+  const result = await queryOpenCodeGoQuota({ apiKey }, signal);
   if (!result.success) return failure(result.error, "http");
   return success("opencode-go", parseOpenCodeGoUsage(result));
 }

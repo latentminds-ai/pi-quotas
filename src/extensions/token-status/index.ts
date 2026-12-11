@@ -97,140 +97,97 @@ function isGoProvider(provider: string | undefined): boolean {
   return provider === "opencode-go" || provider.startsWith("opencode-go/");
 }
 
-function createTokenStatusRefresher() {
+export default async function (pi: ExtensionAPI) {
+  await configLoader.load();
+  let enabled = configLoader.getConfig().tokenStatus;
+  let currentContext: ExtensionContext | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
-  let activeContext: ExtensionContext | undefined;
-  let lastCosts: RollingWindowCosts | undefined;
   let inFlight = false;
   let queued = false;
+  let generation = 0;
 
-  async function update(ctx: ExtensionContext): Promise<void> {
-    if (!ctx.hasUI) return;
+  function stop(): void {
+    clearInterval(refreshTimer);
+    refreshTimer = undefined;
+    queued = false;
+    generation++;
+  }
+
+  // Pi's context getters and UI methods can throw after a session replacement.
+  function retireContext(ctx: ExtensionContext): void {
+    if (ctx !== currentContext) return;
+    currentContext = undefined;
+    stop();
+  }
+
+  async function refresh(): Promise<void> {
+    const ctx = currentContext;
+    if (!ctx || !refreshTimer) return;
     if (inFlight) {
       queued = true;
       return;
     }
+
     inFlight = true;
+    const requestGeneration = generation;
     try {
-      const costs = await computeRollingCosts(ctx.cwd);
       if (!ctx.hasUI) return;
-      lastCosts = costs;
-      const status = formatTokenStatus(ctx.ui.theme, costs);
-      ctx.ui.setStatus(EXTENSION_ID, status);
+      const costs = await computeRollingCosts(ctx.cwd).catch(() => undefined);
+      if (requestGeneration !== generation || ctx !== currentContext || !ctx.hasUI) return;
+      const ui = ctx.ui;
+      const status = costs
+        ? formatTokenStatus(ui.theme, costs)
+        : ui.theme.fg("warning", "token tracking unavailable");
+      ui.setStatus(EXTENSION_ID, status);
     } catch {
-      ctx.ui.setStatus(
-        EXTENSION_ID,
-        ctx.ui.theme.fg("warning", "token tracking unavailable"),
-      );
+      retireContext(ctx);
     } finally {
       inFlight = false;
       if (queued) {
         queued = false;
-        void update(ctx);
+        void refresh();
       }
     }
   }
 
-  return {
-    async refreshFor(ctx: ExtensionContext): Promise<void> {
-      if (!isGoProvider(ctx.model?.provider)) {
-        // The periodic refresh must never aggregate for a non-Go session.
-        activeContext = undefined;
-        ctx.ui.setStatus(EXTENSION_ID, undefined);
+  function configure(ctx: ExtensionContext): void {
+    currentContext = ctx;
+    try {
+      if (!enabled || !isGoProvider(ctx.model?.provider) || !ctx.hasUI) {
+        stop();
+        if (ctx.hasUI) ctx.ui.setStatus(EXTENSION_ID, undefined);
         return;
       }
-      activeContext = ctx;
-      await update(ctx);
-    },
-    start(): void {
-      if (refreshTimer) clearInterval(refreshTimer);
-      refreshTimer = setInterval(() => {
-        if (activeContext) void update(activeContext);
-      }, REFRESH_INTERVAL_MS);
-      refreshTimer.unref?.();
-    },
-    stop(ctx?: ExtensionContext): void {
-      if (refreshTimer) clearInterval(refreshTimer);
-      refreshTimer = undefined;
-      activeContext = undefined;
-      lastCosts = undefined;
-      ctx?.ui.setStatus(EXTENSION_ID, undefined);
-    },
-    renderLast(ctx: ExtensionContext): boolean {
-      if (!lastCosts || !ctx.hasUI) return false;
-      ctx.ui.setStatus(
-        EXTENSION_ID,
-        formatTokenStatus(ctx.ui.theme, lastCosts),
-      );
-      return true;
-    },
-  };
-}
-
-export default async function (pi: ExtensionAPI) {
-  await configLoader.load();
-  const refresher = createTokenStatusRefresher();
-  let enabled = configLoader.getConfig().tokenStatus;
-  let currentContext: ExtensionContext | undefined;
-
-  function scheduleRefresh(ctx: ExtensionContext): void {
-    void refresher.refreshFor(ctx).catch(() => {
-      if (ctx.hasUI)
-        ctx.ui.setStatus(
-          EXTENSION_ID,
-          ctx.ui.theme.fg("warning", "token tracking unavailable"),
-        );
-    });
+      if (!refreshTimer) {
+        refreshTimer = setInterval(() => void refresh(), REFRESH_INTERVAL_MS);
+        refreshTimer.unref?.();
+      }
+      void refresh();
+    } catch {
+      retireContext(ctx);
+    }
   }
 
   pi.events.on(QUOTAS_CONFIG_UPDATED_EVENT, (data: unknown) => {
-    const config = (data as QuotasConfigUpdatedPayload).config;
-    enabled = config.tokenStatus;
-    if (!enabled) {
-      refresher.stop(currentContext);
-      return;
-    }
-    if (currentContext && isGoProvider(currentContext.model?.provider)) {
-      refresher.start();
-      scheduleRefresh(currentContext);
-    }
+    enabled = (data as QuotasConfigUpdatedPayload).config.tokenStatus;
+    if (currentContext) configure(currentContext);
   });
 
   pi.on("session_start", (_event, ctx) => {
-    currentContext = ctx;
-    if (!enabled) return;
-    if (!isGoProvider(ctx.model?.provider)) {
-      ctx.ui.setStatus(EXTENSION_ID, undefined);
-      return;
-    }
-    refresher.start();
-    scheduleRefresh(ctx);
+    stop();
+    configure(ctx);
   });
+  pi.on("model_select", (_event, ctx) => configure(ctx));
+  pi.on("turn_end", (_event, ctx) => configure(ctx));
 
-  pi.on("turn_end", (_event, ctx) => {
-    currentContext = ctx;
-    if (!enabled) return;
-    if (!isGoProvider(ctx.model?.provider)) return;
-    scheduleRefresh(ctx);
-  });
-
-  pi.on("model_select", (_event, ctx) => {
-    currentContext = ctx;
-    if (!enabled) {
-      refresher.stop(ctx);
-      return;
-    }
-    if (!isGoProvider(ctx.model?.provider)) {
-      refresher.stop(ctx);
-      return;
-    }
-    refresher.start();
-    scheduleRefresh(ctx);
-  });
-
-  pi.on("session_shutdown", async (_event, ctx) => {
+  pi.on("session_shutdown", (_event, ctx) => {
     currentContext = undefined;
-    refresher.stop(ctx);
+    stop();
+    try {
+      if (ctx.hasUI) ctx.ui.setStatus(EXTENSION_ID, undefined);
+    } catch {
+      // Pi may already have retired this session's UI.
+    }
   });
 
   pi.events.on(QUOTAS_EXTENSIONS_REQUEST_EVENT, () => {

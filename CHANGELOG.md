@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Set `PI_QUOTAS_ANTHROPIC_OAUTH_TOKEN` to check subscription usage alongside an Anthropic inference API key (#29).
+
 ### Fixed
+- GitHub Copilot quota checks use the configured GitHub Enterprise Cloud tenant (#35).
+- Z.ai credit-based plans now display their quota windows and remaining credits (#38, #39).
+- OpenCode Go token status stops using replaced Pi sessions during background refreshes (#54).
 - **Grok quota visibility**: zero-usage billing periods now remain visible when xAI omits the zero-valued percentage, and billing requests include the required xAI token-auth marker.
+
+### Changed
+- **OpenCode Go provider**: replaced dashboard SSR scraping (workspace ID + auth cookie) with the official `GET https://opencode.ai/zen/go/v1/usage` endpoint authenticated by an OpenCode Go API key. Reads the key from `pi /login opencode-go` (`auth.json`), then `OPENCODE_GO_API_KEY`, then a config file `apiKey` / the OpenCode CLI `auth.json`. The dashboard no longer server-renders usage data, so the previous scraper always failed with "Could not parse OpenCode Go dashboard usage windows"; legacy `workspaceId`/`authCookie` configs now report a migration hint.
 
 ## [0.5.0] - 2026-08-31
 
