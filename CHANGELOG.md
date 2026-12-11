@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- MiniMax Global users can check five-hour and weekly coding quotas with `/minimax:quotas`, in the footer, and through quota warnings. Thanks to @guilty-p01nt3r (#47).
+
 ### Changed
 - The footer shows compact remaining percentages and separates quota windows with a dot. Reset countdowns appear for used or at-risk windows. Thanks to @FRFlo (#34).
 

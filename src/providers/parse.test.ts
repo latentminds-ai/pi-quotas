@@ -3,12 +3,122 @@ import { parseAnthropicUsage } from "./providers.js";
 import { parseCodexUsage } from "./providers.js";
 import { parseGitHubCopilotUsage } from "./providers.js";
 import { parseKimiCodingUsage } from "./providers.js";
+import { parseMinimaxGlobalUsage } from "./providers.js";
 import { parseOllamaCloudUsage } from "./providers.js";
 import { parseOpenRouterUsage } from "./providers.js";
 import { parseSyntheticUsage } from "./providers.js";
 import { parseXaiUsage } from "./providers.js";
 import { parseZaiUsage } from "./providers.js";
 import { parseOpenCodeGoUsage } from "./providers.js";
+
+describe("parseMinimaxGlobalUsage", () => {
+  it.each([null, "", "  ", false, {}, "unknown"])(
+    "skips an invalid remaining percentage (%j) and preserves zero",
+    (invalid) => {
+      expect(parseMinimaxGlobalUsage({ model_remains: [{
+        model_name: "general",
+        current_interval_remaining_percent: invalid,
+        current_interval_total_count: 100,
+        current_interval_usage_count: 0,
+        current_weekly_remaining_percent: "0",
+      }] })).toMatchObject([{ label: "Weekly", usedPercent: 100, limited: true }]);
+    },
+  );
+
+  it.each(["video", "MiniMax-Hailuo-2.3", "MiniMax-H3", "speech-hd", "music-3.0", "image-01", "", "future-bucket"])(
+    "ignores the non-coding or unknown bucket %j",
+    (model_name) => {
+      expect(parseMinimaxGlobalUsage({ model_remains: [{
+        model_name,
+        current_interval_remaining_percent: 0,
+        current_weekly_remaining_percent: 1,
+      }] })).toEqual([]);
+    },
+  );
+
+  it("reads legacy count-only quotas from MiniMax's published CLI fixture", () => {
+    // Credential-free excerpt from MiniMax-AI/cli/test/fixtures/quota-response.json
+    // at 95de8fee916b1f1ae1d96069b31b9d7be05ed391.
+    const windows = parseMinimaxGlobalUsage({
+      base_resp: { status_code: 0, status_msg: "success" },
+      model_remains: [{
+        model_name: "MiniMax-M*",
+        start_time: 1776355200000,
+        end_time: 1776373200000,
+        current_interval_total_count: 1500,
+        current_interval_usage_count: 228,
+        current_weekly_total_count: 0,
+        current_weekly_usage_count: 0,
+      }],
+    });
+    expect(windows).toMatchObject([{
+      label: "5h", usedPercent: 84.8, usedValue: 1272, limitValue: 1500,
+      resetsAt: new Date(1776373200000), windowSeconds: 18000,
+    }]);
+  });
+
+  it.each([
+    [50, 150, 200], [150, 150, 200], [110, 75, 100], [null, 75, 100],
+  ])("uses only counts consistent with the reported remaining percentage (%s)", (count, used, limit) => {
+    expect(parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "MiniMax-M2.7-highspeed",
+      current_weekly_remaining_percent: 25,
+      current_weekly_usage_count: count,
+      current_weekly_total_count: 200,
+    }] })).toMatchObject([{ usedPercent: 75, usedValue: used, limitValue: limit }]);
+  });
+
+  it("skips unlimited windows even if the service includes a placeholder percentage", () => {
+    expect(parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 100,
+      current_weekly_status: 3, current_weekly_remaining_percent: 0,
+    }] })).toMatchObject([{ label: "5h", usedPercent: 0 }]);
+  });
+
+  it("uses the standard window length when the API only supplies an end time", () => {
+    const [window] = parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 20,
+      start_time: null, end_time: 1776373200000,
+    }] });
+    expect(window.windowSeconds).toEqual(18000);
+  });
+
+  it("interprets small remaining durations in milliseconds", () => {
+    const now = Date.now();
+    const [window] = parseMinimaxGlobalUsage({ model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 20, remains_time: 15000,
+    }] });
+    expect(window.resetsAt.getTime()).toBeGreaterThanOrEqual(now + 15000);
+    expect(window.resetsAt.getTime()).toBeLessThanOrEqual(Date.now() + 15000);
+  });
+  it("uses the most-consumed model and converts remaining to used", () => {
+    const windows = parseMinimaxGlobalUsage({
+      data: {
+        model_remains: [
+          {
+            model_name: "video",
+            current_interval_remaining_percent: 1,
+            current_weekly_remaining_percent: 1,
+          },
+          {
+            model_name: "MiniMax-M2",
+            current_interval_remaining_percent: 60,
+            current_weekly_remaining_percent: 80,
+          },
+          {
+            model_name: "MiniMax-M2.5",
+            current_interval_remaining_percent: 10,
+            current_weekly_remaining_percent: 50,
+          },
+        ],
+      },
+    });
+
+    expect(windows).toHaveLength(2);
+    expect(windows[0]).toMatchObject({ provider: "minimax-global", label: "5h", usedPercent: 90 });
+    expect(windows[1]).toMatchObject({ provider: "minimax-global", label: "Weekly", usedPercent: 50 });
+  });
+});
 
 describe("parseAnthropicUsage", () => {
   it("maps oauth usage response into quota windows", () => {

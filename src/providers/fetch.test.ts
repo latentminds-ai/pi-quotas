@@ -10,6 +10,7 @@ import {
   fetchGitHubCopilotQuotas,
   fetchGitHubCopilotQuotasWithToken,
   fetchKimiCodingQuotasWithToken,
+  fetchMinimaxGlobalQuotasWithToken,
   fetchOllamaCloudQuotasWithToken,
   fetchOpenCodeGoQuotas,
   fetchOpenRouterQuotasWithToken,
@@ -24,6 +25,67 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
+});
+
+describe("fetchMinimaxGlobalQuotasWithToken", () => {
+  const quotaResponse = {
+    base_resp: { status_code: 0 },
+    model_remains: [{
+      model_name: "general", current_interval_remaining_percent: 25, current_weekly_remaining_percent: 80,
+    }],
+  };
+
+  it("uses the documented Global token-plan endpoint with a bearer key", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(quotaResponse));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result).toMatchObject({
+      success: true, data: { provider: "minimax-global", windows: [{ usedPercent: 75 }, { usedPercent: 20 }] },
+    });
+    expect(globalThis.fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://www.minimax.io/v1/token_plan/remains",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer sk-cp-test" }) }),
+    );
+  });
+
+  it("uses the Global CLI endpoint if the documented route is missing", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(quotaResponse));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result.success).toBe(true);
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(2, "https://api.minimax.io/v1/token_plan/remains", expect.anything());
+  });
+
+  it("preserves the API error without retrying rejected credentials", async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async () => Response.json({
+      base_resp: { status_code: 1004, status_msg: "invalid key" },
+    }));
+    const result = await fetchMinimaxGlobalQuotasWithToken("sk-cp-test");
+    expect(result).toMatchObject({ success: false, error: { message: "invalid key", kind: "http" } });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns empty windows for a valid media-only response", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({
+      model_remains: [{ model_name: "video", current_interval_remaining_percent: 0 }],
+    }));
+    expect(await fetchMinimaxGlobalQuotasWithToken("sk-cp-test")).toMatchObject({
+      success: true, data: { windows: [] },
+    });
+  });
+
+  it("reports a successful HTTP response with no model list as malformed", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({ base_resp: { status_code: 0 } }));
+    expect(await fetchMinimaxGlobalQuotasWithToken("sk-cp-test")).toMatchObject({
+      success: false, error: { kind: "http", message: expect.stringContaining("model_remains") },
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns config error when the Coding Plan key is missing", async () => {
+    const result = await fetchMinimaxGlobalQuotasWithToken(undefined);
+    expect(result).toMatchObject({ success: false, error: { kind: "config" } });
+  });
 });
 
 describe("fetchAnthropicQuotasWithToken", () => {
